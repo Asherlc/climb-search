@@ -1,12 +1,13 @@
 {
   "dependencies": {
     "@dofek/climbing-catalogue": "0.1.10",
+    "graphql": "17.1.0",
     "pg": "^8.23.1"
   },
   "name": "climb-search",
   "type": "module",
   "engines": {
-    "node": ">=24.2.0 <27"
+    "node": "^24.2.0 || ^26.0.0"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",

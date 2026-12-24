@@ -68,6 +68,27 @@ article a, article strong { font-size: 18px; font-weight: 700 }
 article .sources { justify-content: flex-end; flex-shrink: 0; max-width: 50% }
 .sources a { font-size: 14px; font-weight: 600; padding: 6px 12px; background: #fffefa; color: #963a19; border-radius: 16px; border: 1px solid #ded6c7; text-decoration: none }
 .sources a:hover { text-decoration: underline }
+.source-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px }
+.detail-button { font: 600 13px system-ui; color: #164d40; background: transparent; border: 1px solid #b9c8bd; border-radius: 16px; padding: 6px 11px; cursor: pointer }
+.detail-button:hover { background: #fbf6e9 }
+.detail-dialog { width: min(720px, calc(100vw - 28px)); max-height: min(82vh, 900px); padding: 0; border: 1px solid #cdcbbd; border-radius: 18px; color: #183f36; background: #fffefa; box-shadow: 0 20px 70px #17251f55 }
+.detail-dialog::backdrop { background: #17251f88 }
+.detail-header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 22px; background: #fffefa; border-bottom: 1px solid #dadacf }
+.detail-dialog { overflow-wrap: anywhere }
+.detail-close { flex: none; padding: 8px 14px; border: 1px solid #b9c8bd; border-radius: 12px; background: #fbf6e9; color: inherit; cursor: pointer }
+.detail-body { padding: 18px 22px 24px }
+.detail-state { color: #79521c }
+.detail-facts { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; padding: 14px; border-radius: 12px; background: #f7f5ec }
+.detail-facts dt { font-weight: 650 }
+.detail-facts dd { margin: 0 }
+.detail-section { padding: 8px 0; border-bottom: 1px solid #e2e0d6 }
+.detail-section h3, .detail-body > h3 { margin: 20px 0 8px; font-size: 18px }
+.detail-section p { white-space: pre-wrap; overflow-wrap: anywhere }
+.detail-section small, .detail-media small { display: block; margin-top: 4px; color: #52675c }
+.detail-media { margin-block: 12px }
+.detail-media p { margin: 4px 0 }
+.detail-body a { display: inline-block; color: #963a19; margin-right: 12px }
+.area-statistics { margin: 8px 0; font-size: 14px; color: #52675c }
 h2 { margin: 0; font-size: 21px }
 #access { margin: 16px auto 0; font-size: 14px; max-width: 580px }
 #crag-login { margin: 12px auto 0; font-size: 14px; max-width: 580px }
@@ -104,6 +125,7 @@ h3 { margin: 30px 0 12px; border-bottom: 1px solid #cdcbbd; padding-bottom: 10px
   .places { grid-template-columns: repeat(2,minmax(0,1fr)) }
   article { flex-direction: column; align-items: start; gap: 6px }
   article .sources { justify-content: start; max-width: 100%; margin: 0 }
+  .detail-dialog { max-height: 88vh; border-radius: 14px }
   #access div { flex-wrap: wrap }
   #access input { flex: 1 1 180px }
   .submit { padding: 13px }

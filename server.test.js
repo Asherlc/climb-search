@@ -138,6 +138,9 @@ test('directory links drill from a state to a climb with one detail fetch per le
   assert.equal(wall.climbs[0].name, 'Test Route');
   assert.equal(wall.climbs[0].sources[0].url, 'https://www.mountainproject.com/route/123');
   assert.equal(wall.climbs[0].sources[0].grade, '5.9');
+  assert.deepEqual(wall.sources.find(source => source.providerId === 'mountain-project').statistics, [
+    { sourceKey: 'route_type_counts.total', label: 'Total', value: 1 },
+  ]);
   assert.equal(request.mock.callCount(), 2);
 });
 
@@ -320,6 +323,173 @@ test('invalid queries never contact providers and local files are not served', a
   assert.equal((await get('/server.js')).status, 404);
   assert.equal((await get('/session', { method: 'POST' })).status, 405);
   assert.equal(request.mock.callCount(), 0);
+});
+
+test('detail validates source identity and provider URL before contacting a provider', async t => {
+  let calls = 0;
+  const get = await start(t, async () => { calls++; return Response.json({}); });
+  const badKind = await get('/detail?source=mountain-project&kind=listing&id=456');
+  assert.equal(badKind.status, 400);
+  const namespaced = await get('/detail?source=eight-a&kind=climb&id=crags.123');
+  assert.equal(namespaced.status, 400);
+  const unsafe = await get('/detail?source=kaya&kind=area&id=123&url=https%3A%2F%2Fevil.example%2F');
+  assert.equal(unsafe.status, 400);
+  assert.equal(calls, 0);
+});
+
+test('Mountain Project area and climb details use native numeric IDs without loading children', async t => {
+  const calls = [];
+  const get = await start(t, async url => {
+    const page = new URL(url); calls.push(page.pathname);
+    const areaDetail = page.pathname === '/api/v2/areas/456';
+    return Response.json({ id: areaDetail ? 456 : 123, title: areaDetail ? 'Granite Wall' : climb.name,
+      sections: [], access_notes: [], rating: 0, difficulty: '5.10', first_ascent: 'A. Climber' });
+  });
+  const area = await get('/detail?source=mountain-project&kind=area&id=456');
+  const climbDetail = await get('/detail?source=mountain-project&kind=climb&id=123');
+  assert.equal((await area.json()).detail.name, 'Granite Wall');
+  const result = (await climbDetail.json()).detail;
+  assert.equal(result.name, climb.name);
+  assert.equal(result.rating, 0);
+  assert.equal(result.firstAscent, 'A. Climber');
+  assert.deepEqual(calls, ['/api/v2/areas/456', '/api/v2/routes/123']);
+});
+
+test('KAYA climb details use the slug and make three detail, post and media calls', async t => {
+  const calls = [];
+  const url = 'https://kaya-app.kayaclimb.com/climb/test-slug';
+  const get = await start(t, async (input, init) => {
+    calls.push(JSON.parse(init.body));
+    const body = JSON.parse(init.body);
+    if (body.query.includes('ClimbDetail')) return Response.json({ data: { webClimb: {
+      id: '7', slug: 'test-slug', name: 'Kaya Route', grade: { name: 'V4' }, rating: 0, description: null,
+    } } });
+    if (body.query.includes('ClimbMediaLinks')) return Response.json({ data: { webClimbMediaLinksForClimb: [{ id: 'vid-1', url: 'https://video.example/watch/1', thumbnail_url: 'https://images.example/thumb.jpg' }] } });
+    if (body.query.includes('Community')) return Response.json({ data: { webPostsForClimb: [{ id: 'post-1', items: [{
+      id: 'item-1', climb: { slug: 'test-slug' }, caption: 'Photo caption', photo_url: 'https://images.example/photo.jpg',
+      video_url: null, ascent: { comment: 'Useful beta', photo: null, video: null },
+    }] }] } });
+    throw new Error('Unexpected KAYA detail query');
+  });
+  const response = await get('/detail?' + new URLSearchParams({ source: 'kaya', kind: 'climb', id: '7', url }));
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  const { detail } = payload;
+  assert.equal(detail.name, 'Kaya Route');
+  assert.equal(detail.rating, 0);
+  assert.ok(detail.comments?.length);
+  assert.equal(detail.comments[0].caption, 'Photo caption');
+  assert.equal(detail.comments[0].text, 'Useful beta');
+  assert.equal(detail.videos[0].thumbnailUrl, 'https://images.example/thumb.jpg');
+  assert.equal(calls.length, 3);
+});
+
+test('OpenBeta detail distinguishes provider failure, partial climb data and tagged photos', async t => {
+  const uuid = climb.uuid;
+  const path = '/detail?' + new URLSearchParams({ source: 'openbeta', kind: 'climb', id: uuid });
+  const failed = await start(t, async () => new Response('private provider error', { status: 503 }));
+  const failure = await failed(path);
+  assert.equal(failure.status, 502);
+  assert.doesNotMatch(await failure.text(), /private provider error|GraphQL|errors/);
+
+  const fullClimb = {
+    ...climb,
+    metadata: { lat: null, lng: null, mp_id: null },
+    parent: { ...climb.parent, metadata: { lat: null, lng: null, mp_id: null } },
+    ancestors: [], fa: 'A. Climber',
+    content: { description: 'Clean arete', location: null, protection: 'Pads' },
+  };
+  let gallery = 'failed';
+  const request = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.query.includes('Photos')) {
+      if (gallery === 'failed') return new Response('private media diagnostic', { status: 503 });
+      const edges = gallery === 'empty' ? [] : [{ node: {
+        id: 'photo-1', mediaUrl: 'https://media.openbeta.io/photo.jpg', username: 'Photographer',
+        entityTags: [{ targetId: 'target-9', type: 0 }],
+      } }];
+      return Response.json({ data: { climb: { uuid, mediaPagination: { mediaConnection: { edges } } } } });
+    }
+    return Response.json({ data: { climb: fullClimb } });
+  };
+  const get = await start(t, request);
+  const partialResponse = await get(path);
+  assert.equal(partialResponse.status, 200);
+  const partial = await partialResponse.json();
+  assert.equal(partial.status, 'partial');
+  assert.equal(partial.detail.id, uuid);
+  assert.equal(partial.detail.firstAscent, 'A. Climber');
+  assert.ok(partial.detail.sections.some(section => section.text === 'Clean arete'));
+  assert.doesNotMatch(JSON.stringify(partial), /private media diagnostic/);
+
+  gallery = 'tagged';
+  const liveResponse = await get(path);
+  const live = await liveResponse.json();
+  assert.equal(live.status, 'live');
+  assert.equal(live.detail.photos[0].credit, 'Photographer');
+  assert.deepEqual(live.detail.photos[0].targets, [{ id: 'target-9', type: 'climb' }]);
+  gallery = 'empty';
+  const emptyGallery = await (await get(path)).json();
+  assert.deepEqual(emptyGallery.detail.photos, []);
+});
+
+test('8a namespaced areas and numeric count-only climbs validate separately', async t => {
+  const calls = [];
+  const url = 'https://www.8a.nu/crags/bouldering/usa/test-crag/sectors/sector/routes/example-88';
+  const get = await start(t, async input => {
+    const path = new URL(input).pathname;
+    calls.push(path);
+    if (path === '/collection/v1/web/areas/usa/park') return Response.json({ area: {
+      unifiedId: 2902, areaSlug: 'park', areaName: 'Park', countrySlug: 'usa', description: null,
+      totalRoutes: 0, totalBoulders: 0, totalAscents: 3, averageRating: 0, galleryImagesAmount: 12, image: null,
+    } });
+    return Response.json({ zlaggable: {
+      unifiedId: 88, zlaggableName: 'Example 88', zlaggableSlug: 'example-88', countrySlug: 'usa', countryName: 'USA',
+      areaName: null, areaSlug: null, cragName: 'Test Crag', cragSlug: 'test-crag', cragId: 5766,
+      sectorName: 'Sector', sectorSlug: 'sector', sectorId: 9, category: 1, difficulty: null,
+      galleryImagesAmount: 12, averageRating: 0,
+    } });
+  });
+  const area = await get('/detail?' + new URLSearchParams({ source: 'eight-a', kind: 'area', id: 'area:2902:usa:park' }));
+  assert.equal(area.status, 200);
+  const areaDetail = (await area.json()).detail;
+  assert.equal(areaDetail.name, 'Park');
+  assert.equal(areaDetail.photoCount, 12);
+  assert.deepEqual(calls[0], '/collection/v1/web/areas/usa/park');
+  const result = await get('/detail?' + new URLSearchParams({ source: 'eight-a', kind: 'climb', id: '88', url }));
+  assert.equal(result.status, 200);
+  const payload = await result.json();
+  const { detail } = payload;
+  assert.ok(detail);
+  assert.equal(detail.photoCount, 12);
+  assert.equal(detail.photos, null);
+  assert.equal(detail.rating, 0);
+  assert.equal(calls.length, 2);
+});
+
+test('theCrag detail keys never coalesce across callers and local mode stays provider-free', async t => {
+  const keys = [];
+  const get = await start(t, async (input, init) => {
+    const key = new Headers(init.headers).get('X-CData-Key');
+    keys.push(key);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return Response.json({ data: { id: '31', type: 'route', name: key.includes('alpha') ? 'Alpha' : 'Beta',
+      grade: 'V5', stars: 0, numberPhotos: 14, topos: [{ id: 9, width: 800, height: 600 }],
+      beta: [{ name: 'Description', markupHTML: 'Text', inheritedFrom: null, publisherID: 'p1', copyrightID: 'c1', attribute: { publication: { name: 'Guide' } } }],
+    } });
+  });
+  const path = '/detail?source=thecrag&kind=climb&id=31';
+  const [alpha, beta] = await Promise.all(['alpha-key', 'beta-key'].map(value => get(path, { headers: { 'X-TheCrag-Key': value } })));
+  const a = await alpha.json(); const b = await beta.json();
+  assert.equal(a.detail.name, 'Alpha'); assert.equal(b.detail.name, 'Beta');
+  assert.equal(a.detail.topos[0].width, 800);
+  assert.equal(a.detail.sections[0].credit, 'Guide');
+  assert.equal(a.detail.sections[0].publisherId, 'p1');
+  assert.deepEqual(keys.sort(), ['key=alpha-key;', 'key=beta-key;']);
+  const before = keys.length;
+  const local = await get(path + '&local=1', { headers: { 'X-TheCrag-Key': 'alpha-key' } });
+  assert.equal(local.status, 204);
+  assert.equal(keys.length, before);
 });
 
 test('one climb groups the linked OpenBeta and Mountain Project records and keeps both grades', async t => {

@@ -4,7 +4,7 @@ Look up outdoor routes and boulders on OpenBeta, Mountain Project, KAYA, 8a.nu a
 
 ## Run locally
 
-Use Node.js 24.2 or later within majors 24–26 and npm.
+Use Node.js 24.2 or newer in the 24.x or 26.x major line, and npm.
 
 ```sh
 npm ci
@@ -26,6 +26,16 @@ A guide can answer from a fresh exact match that satisfies the filters. Each oth
 Climbs are fresh for 24 hours, areas for 30 days, and listings for 7 days. Confirmed empty listings expire after 1 hour. An expired exact match or listing can serve older data while refreshing in the background. Climb names older than 7 days and area names older than 90 days are excluded from local name search. On a provider error, the prior listing remains available. Partial refreshes only remove membership where the guide confirms coverage. Concurrent identical anonymous lookups share a request within one process, and failed lookups back off for 5 seconds.
 
 The browser requests a provider-free preview in parallel and replaces it when the combined response arrives. Expand **Guide status** or **Partial results** to see incomplete coverage and older results. The search and browse JSON includes `providerStatuses` with each guide operation’s status and elapsed time. The store accumulates observed entities and membership over time. There is no scheduled crawl or automatic row eviction.
+
+### Source details
+
+Select **Details** beside a guide to open that source’s area or climb. Search, browse, and warming never trigger additional detail requests per row. Area statistics come from the guide’s existing listing. Provisional rows have no detail actions. Closing the dialog or navigating cancels the browser request.
+
+The server runs a fixed in-process query with a new catalogue root for one native source. There is no public GraphQL endpoint. Use `GET /detail` with `source`, `kind` (area or climb), and the original `id`. Include the catalogue `url` for KAYA and for 8a.nu climbs. The server allows five seconds for the result and requests up to five photos, videos and posts each. KAYA uses at most three reads, OpenBeta two, and the other guides one. A photo count or topo ID does not imply image access. Media opens through external links. Check the original source for rights, current conditions and access.
+
+With PostgreSQL, confirmed public fields in `shadow_details` are fresh for one day per provider, kind and native ID. Concurrent reads can share a load. `local=1` only reads stored data (204 on a miss) and `refresh=1` requests a new observation. A partial result shows the available fields without replacing a confirmed record. A failed read returns older data marked stale, or HTTP 502 when unavailable. Without PostgreSQL, each selection reads the guide directly.
+
+All theCrag details bypass storage, previews and shared loads. Website results use the current tab’s local session when available. API results need an approved key. The server selects the API if both credentials are supplied.
 
 ### Warm popular areas
 

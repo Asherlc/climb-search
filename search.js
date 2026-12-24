@@ -28,6 +28,144 @@ function link(label, href) {
   return anchor;
 }
 
+function safeUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && url.origin !== location.origin;
+  } catch { return false; }
+}
+
+const detailDialog = document.querySelector('.detail-dialog');
+const detailTitle = document.querySelector('#detail-title');
+const detailBody = detailDialog.querySelector('.detail-body');
+let detailController;
+
+function closeDetail() {
+  detailController?.abort();
+  detailDialog.close();
+  detailTitle.textContent = '';
+  detailBody.replaceChildren();
+}
+detailDialog.querySelector('button').onclick = closeDetail;
+detailDialog.oncancel = closeDetail;
+
+function externalLink(label, href) {
+  const anchor = link(label, href);
+  anchor.rel = 'noreferrer noopener';
+  anchor.target = '_blank';
+  return anchor;
+}
+
+function sourceLinks(sources, kind, provisional) {
+  const links = element('div', '', 'sources');
+  const seen = new Set();
+  for (const source of sources) {
+    const identity = [source.adapterId || source.providerId, source.externalId].join(':');
+    if (!safeUrl(source.url) || seen.has(identity)) continue;
+    seen.add(identity);
+    const group = element('span', '', 'source-group');
+    const guide = source.adapterId === 'thecrag-api' ? 'theCrag API' : source.providerId === 'thecrag' ? 'theCrag website' : source.sourceLabel;
+    const label = [guide, source.grade].filter(Boolean).join(' · ');
+    const anchor = externalLink(label + ' ↗', source.url);
+    if (source.areas?.length) anchor.title = source.areas.join(' › ');
+    group.append(anchor);
+    if (!provisional) {
+      const button = element('button', 'Details', 'detail-button');
+      button.setAttribute('aria-label', 'Details from ' + guide);
+      button.onclick = () => openDetail({ ...source, sourceLabel: guide }, kind);
+      group.append(button);
+    }
+    links.append(group);
+  }
+  return links;
+}
+
+function showDetail({ detail, status }) {
+  const body = detailBody;
+  body.replaceChildren();
+  if (!detail) {
+    body.textContent = 'No details available from this guide.';
+    return;
+  }
+  if (detail.name) detailTitle.textContent = detail.name;
+  if (status === 'partial') body.append(element('p', 'Some fields could not be loaded.', 'detail-state'));
+  if (status === 'stale') body.append(element('p', 'The guide is unavailable. Showing older saved details.', 'detail-state'));
+  const facts = element('dl', '', 'detail-facts');
+  for (const [label, value] of [['Grade', detail.grade], ['Rating', detail.rating],
+    ['First ascent', detail.firstAscent], ['Photo count', detail.photoCount]]) {
+    if (value != null && value !== '') facts.append(element('dt', label), element('dd', value));
+  }
+  if (facts.childElementCount) body.append(facts);
+  // Description, approach and protection are derived from these credited sections.
+  for (const section of detail.sections ?? []) {
+    const block = element('section', '', 'detail-section');
+    block.append(element('h3', section.label), element('p', section.text));
+    const credit = [section.credit, section.inheritedFrom && 'Inherited from ' + section.inheritedFrom,
+      section.publisherId && 'Publisher ' + section.publisherId,
+      section.copyrightId && 'Copyright ' + section.copyrightId].filter(Boolean);
+    if (credit.length) block.append(element('small', credit.join(' · ')));
+    body.append(block);
+  }
+  for (const [label, items] of [['Photos', detail.photos], ['Videos', detail.videos], ['Posts', detail.comments]]) {
+    if (!items?.length) continue;
+    const list = element('div');
+    for (const item of items) {
+      const row = element('div', '', 'detail-media');
+      if (item.text) row.append(element('p', 'Ascent comment · ' + item.text));
+      if (item.caption) row.append(element('p', 'Caption · ' + item.caption));
+      for (const [title, url] of [[label === 'Photos' ? 'Photo' : 'Video', item.url],
+        ['Thumbnail', item.thumbnailUrl], ['Post ' + item.postId, item.sourceUrl],
+        ['Post photo', item.photoUrl], ['Post video', item.videoUrl]]) {
+        if (safeUrl(url)) row.append(externalLink(title + ' ↗', url));
+      }
+      if (!row.childElementCount) continue;
+      if (item.credit) row.append(element('small', 'Credit · ' + item.credit));
+      for (const target of item.targets ?? []) row.append(element('small', 'Tagged ' + target.type + ' · ' + target.id));
+      list.append(row);
+    }
+    if (list.childElementCount) body.append(element('h3', label + ' · sample'), list);
+  }
+  if (detail.topos?.length) {
+    body.append(element('h3', 'Topos'));
+    for (const topo of detail.topos) body.append(element('p', `Topo ${topo.id} · ${topo.width} × ${topo.height}`));
+  }
+  if (!body.childElementCount) body.textContent = 'No additional details supplied.';
+}
+
+async function openDetail(source, kind) {
+  const controller = detailController = new AbortController();
+  detailTitle.textContent = source.sourceLabel;
+  detailBody.textContent = 'Loading details…';
+  detailDialog.showModal();
+  const params = new URLSearchParams({ source: source.providerId, kind, id: source.externalId });
+  if (source.providerId === 'kaya' || (source.providerId === 'eight-a' && kind === 'climb')) params.set('url', source.url);
+  const headers = {};
+  if (source.adapterId === 'thecrag-api') {
+    if (key.disabled || !key.value.trim()) {
+      detailBody.textContent = 'Enter the application key again to read this API result.';
+      return;
+    }
+    headers['X-TheCrag-Key'] = key.value.trim();
+  } else if (source.providerId === 'thecrag' && cragSession) {
+    headers['X-TheCrag-Session'] = cragSession;
+  }
+  try {
+    const response = await fetch('/detail?' + params, { signal: controller.signal, redirect: 'error', headers });
+    if (controller.signal.aborted) return;
+    if (response.status === 401 && headers['X-TheCrag-Session']) {
+      clearSession('Sign-in expired. Sign in again.');
+      cragLogin.open = true;
+      return;
+    }
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (!controller.signal.aborted) showDetail(data);
+  } catch {
+    if (!controller.signal.aborted) detailBody.textContent = 'Details are unavailable right now.';
+  }
+  if (!controller.signal.aborted) detailBody.prepend(externalLink(source.sourceLabel + ' ↗', source.url));
+}
+
 function areaLink({ name, id, sources = [] }) {
   const [first, ...others] = sources;
   const mountainProject = sources.find(source => source.providerId === 'mountain-project');
@@ -40,30 +178,16 @@ function areaLink({ name, id, sources = [] }) {
   return link(name, '/?' + params);
 }
 
-function sourceLinks(sources) {
-  const links = element('div', '', 'sources');
-  const seen = new Set();
-  for (const source of sources) {
-    if (seen.has(source.url)) continue;
-    seen.add(source.url);
-    const label = [source.sourceLabel, source.grade].filter(Boolean).join(' · ');
-    const anchor = link(label + ' ↗', source.url);
-    if (source.areas?.length) anchor.title = source.areas.join(' › ');
-    links.append(anchor);
-  }
-  return links;
-}
-
-function areaRow(item, showPath) {
+function areaRow(item, showPath, provisional = false) {
   const row = element('article');
   const info = element('div');
   info.append(areaLink(item));
   if (showPath && item.ancestors.length) info.append(element('p', item.ancestors.join(' › ')));
-  row.append(info, sourceLinks(item.sources));
+  row.append(info, sourceLinks(item.sources, 'area', provisional));
   return row;
 }
 
-function climbRow(item) {
+function climbRow(item, provisional = false) {
   const row = element('article');
   const info = element('div');
   const path = item.sources.map(s => s.areas).sort((a, b) => b.length - a.length)[0];
@@ -71,7 +195,7 @@ function climbRow(item) {
   info.append(element('strong', item.name || 'Unnamed climb'));
   if (path.length) info.append(element('p', path.join(' › ')));
   info.append(element('small', [item.kind, ...confidence.map(c => c + ' match')].filter(Boolean).join(' · ')));
-  row.append(info, sourceLinks(item.sources));
+  row.append(info, sourceLinks(item.sources, 'climb', provisional));
   return row;
 }
 
@@ -111,7 +235,14 @@ function render(data, browsing) {
     const trail = element('div');
     trail.append(link('All regions', '/#directory'));
     if (data.parent) trail.append(' › ', areaLink(data.parent));
-    results.append(trail, element('h2', data.name), sourceLinks(data.sources));
+    results.append(trail, element('h2', data.name), sourceLinks(data.sources, 'area', data.provisional));
+    for (const source of data.sources) {
+      if (!source.statistics?.length) continue;
+      const stats = element('details', '', 'area-statistics');
+      stats.append(element('summary', source.sourceLabel + ' statistics'),
+        element('p', source.statistics.map(stat => stat.label + ' · ' + stat.value).join(' / ')));
+      results.append(stats);
+    }
     if (data.nearby?.length) {
       results.append(element('small', 'Includes nearby places with the same name within 1 km from ' + data.nearby.join(', ') + '.'));
     }
@@ -119,18 +250,18 @@ function render(data, browsing) {
   }
   if (data.areas.length) {
     results.append(resultHeading(browsing ? 'Subareas' : 'Areas', data.areas.length, data.issues),
-      ...data.areas.map(area => areaRow(area, !browsing)));
+      ...data.areas.map(area => areaRow(area, !browsing, data.provisional)));
   }
   if (data.climbs.length) {
     results.append(resultHeading('Climbs', data.climbs.length, data.areas.length ? [] : data.issues),
-      ...data.climbs.map(climbRow));
+      ...data.climbs.map(climb => climbRow(climb, data.provisional)));
   }
   if (!data.areas.length && !data.climbs.length) {
     results.append(resultHeading('Results', 0, data.issues),
       element('p', browsing ? 'No direct subareas or climbs returned.' : 'No matches returned. Try a different name or clear a filter.'));
   }
   if (data.otherAreas?.length) {
-    results.append(element('h3', 'Other areas with this name'), ...data.otherAreas.map(area => areaRow(area, true)));
+    results.append(element('h3', 'Other areas with this name'), ...data.otherAreas.map(area => areaRow(area, true, data.provisional)));
   }
   const labels = new Set(data.areas.map(a => a.name).concat(
     data.climbs.flatMap(c => c.sources.flatMap(s => s.areas))));
@@ -165,6 +296,7 @@ async function showDirectory() {
 
 let pending;
 async function loadPage() {
+  closeDetail();
   pending?.abort();
   const controller = new AbortController();
   pending = controller;
@@ -277,6 +409,7 @@ form.onsubmit = event => {
 document.querySelector('#clear').onclick = () => { key.value = ''; };
 
 function clearSession(message) {
+  closeDetail();
   pending?.abort();
   signingIn?.abort();
   if (cragSession) results.replaceChildren();

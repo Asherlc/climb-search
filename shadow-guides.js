@@ -20,7 +20,7 @@ export function validAreaId(provider, id) {
     : /^[1-9]\d{0,14}$/.test(id);
 }
 
-async function until(signal, action, deferAbort = false) {
+export async function until(signal, action, deferAbort = false) {
   signal.throwIfAborted();
   let listener;
   try {
@@ -36,7 +36,7 @@ async function until(signal, action, deferAbort = false) {
   }
 }
 
-function createNativeAdapter(provider, transport, key, signedIn) {
+export function createNativeAdapter(provider, transport, key, signedIn) {
   const metadata = {};
   const paths = new Map();
 
@@ -132,7 +132,7 @@ export class ShadowGuides {
       }, 5000).unref();
     };
     const flight = action().then(value => {
-      if (value.result.childAreasFailed) delayRetry(Boolean(value.metadata.denied));
+      if (value.result?.childAreasFailed) delayRetry(Boolean(value.metadata.denied));
       return value;
     }, error => {
       delayRetry(Boolean(error.denied));

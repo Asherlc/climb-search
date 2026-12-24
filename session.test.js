@@ -13,6 +13,9 @@ async function start(t, upstream) {
   const search = (id, headers) => fetch(origin + '/search?name=test', {
     headers: { ...(id !== undefined && { 'X-TheCrag-Session': id }), ...headers },
   });
+  const detail = (id, headers, suffix = '') => fetch(origin + '/detail?source=thecrag&kind=climb&id=31' + suffix, {
+    headers: { ...(id !== undefined && { 'X-TheCrag-Session': id }), ...headers },
+  });
   const login = (headers, body = '{"username":"user","password":"secret"}') =>
     fetch(origin + '/session', {
       method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers }, body,
@@ -20,7 +23,7 @@ async function start(t, upstream) {
   const disconnect = id => fetch(origin + '/session', {
     method: 'DELETE', headers: { Origin: origin, 'X-TheCrag-Session': id },
   });
-  return { origin, search, login, disconnect };
+  return { origin, search, detail, login, disconnect };
 }
 
 test('theCrag login isolates tabs, rejects unknown sessions and disconnects one tab', async t => {
@@ -83,4 +86,47 @@ test('theCrag rejects cross-origin and malformed sign-ins and sanitizes upstream
   assert.doesNotMatch(await failed.text(), /secret/);
   assert.equal(failed.headers.get('cache-control'), 'no-store');
   assert.equal((await search(id)).status, 401);
+});
+
+test('theCrag detail uses signed-in sessions or explicit keys without mixing concurrent access', async t => {
+  const requests = [];
+  const { detail, login, disconnect } = await start(t, async (url, init) => {
+    const page = new URL(url);
+    const headers = new Headers(init.headers);
+    requests.push({ path: page.pathname, key: headers.get('X-CData-Key'), cookie: headers.get('Cookie') });
+    if (init.method === 'POST') return new Response(null, { status: 302, headers: { Location: '/home' } });
+    if (page.pathname === '/api/account/id/me') return Response.json({ data: { id: 123 } });
+    if (page.pathname === '/api/node/id/31') {
+      const keyed = new Headers(init.headers).has('X-CData-Key');
+      return Response.json({ data: { id: '31', type: 'route', name: keyed ? 'Key detail' : 'Signed-in detail',
+        grade: 'V4', stars: 0, numberPhotos: 0, topos: [], beta: [] } });
+    }
+    return new Response('<input name="D:CSRF" value="test">', {
+      headers: { 'Set-Cookie': 'ApacheSessionID=mock; Path=/; Secure; HttpOnly' },
+    });
+  });
+  const { id } = await (await login()).json();
+  assert.equal((await detail(undefined, {}, '&local=1')).status, 204);
+  const [signed, keyed] = await Promise.all([
+    detail(id),
+    detail(undefined, { 'X-TheCrag-Key': 'dummy-key' }),
+  ]);
+  assert.equal(signed.status, 200);
+  assert.equal(keyed.status, 200);
+  assert.equal((await signed.json()).detail.name, 'Signed-in detail');
+  assert.equal((await keyed.json()).detail.name, 'Key detail');
+  const precedence = await detail(id, { 'X-TheCrag-Key': 'dummy-key' });
+  assert.equal(precedence.status, 200);
+  assert.equal((await precedence.json()).detail.name, 'Key detail');
+  const nodeRequests = requests.filter(request => request.path === '/api/node/id/31');
+  assert.ok(nodeRequests.some(request => request.cookie?.includes('ApacheSessionID=mock') && !request.key));
+  assert.ok(nodeRequests.filter(request => request.key).every(request => !request.cookie));
+  assert.equal((await disconnect(id)).status, 204);
+  assert.equal((await detail(id)).status, 401);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const expiring = await (await login()).json();
+  assert.equal((await detail(expiring.id)).status, 200);
+  t.mock.timers.tick(30 * 60 * 1000);
+  assert.equal((await detail(expiring.id)).status, 401);
+  assert.equal(requests.filter(request => request.path === '/api/node/id/31').length, 4);
 });
