@@ -103,6 +103,41 @@ const ids = data => data.climbs.flatMap(item => item.sources.map(source => sourc
 const status = (data, providerId, operation) => data.providerStatuses.find(item =>
   item.providerId === providerId && item.operation === operation)?.status;
 
+test('KAYA keeps page one when page two aborts and bounds a hanging provider', { timeout: 1000 }, async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const request = (_url, init) => {
+    calls += 1;
+    if (calls === 1) {
+      const location = { id: '1720', slug: 'example-wall', name: wall, latitude: null, longitude: null,
+        location_type: { id: '2', name: 'Destination' }, parent_location: null };
+      return Promise.resolve(Response.json({ data: {
+        webClimbsForLocation: Array.from({ length: 25 }, (_, index) => ({
+          id: String(index + 1), slug: 'climb-' + index, name: 'Climb ' + index,
+          climb_type: { name: 'Boulder' }, grade: { name: 'V3' }, gym: null, board: null,
+          destination: location, area: null, subarea: null, angle: null,
+        })),
+        webLocationsForLocation: [],
+      } }));
+    }
+    return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+  };
+  const guides = new ShadowGuides(request, {});
+  const result = guides.native('kaya', 'getAreaRoutes', ['1720', { includeChildren: true }], controller.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  const outcome = await result;
+  assert.equal(calls, 2);
+  assert.equal(outcome.result.candidates.length, 25);
+  assert.equal(outcome.result.complete, false);
+
+  const hangingController = new AbortController();
+  const hangingGuides = new ShadowGuides(() => new Promise(() => {}), {});
+  const hanging = hangingGuides.native('kaya', 'getAreaRoutes', ['1720', { includeChildren: true }], hangingController.signal);
+  hangingController.abort();
+  await assert.rejects(hanging, { name: 'AbortError' });
+});
+
 async function eventually(check) {
   for (let attempt = 0; attempt < 100; attempt++) {
     const value = await check();
