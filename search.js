@@ -3,6 +3,13 @@ const directory = document.querySelector('#directory');
 const refine = document.querySelector('#refine');
 const form = document.querySelector('form[role=search]');
 const key = document.querySelector('#key');
+const cragForm = document.querySelector('#crag-form');
+const cragStatus = document.querySelector('#crag-status');
+const signIn = cragForm.querySelector('.submit');
+const disconnect = document.querySelector('#crag-disconnect');
+let cragSession, signingIn;
+const cragLogin = document.querySelector('#crag-login');
+if (window.isSecureContext && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) cragLogin.hidden = false;
 if (!window.isSecureContext) {
   key.disabled = true;
   key.placeholder = 'Use HTTPS or localhost';
@@ -23,7 +30,11 @@ function link(label, href) {
 
 function areaLink({ name, id, sources = [] }) {
   const [first, ...others] = sources;
+  const mountainProject = sources.find(source => source.providerId === 'mountain-project');
   const params = new URLSearchParams({ browse: first?.externalId || id, label: name });
+  if (mountainProject?.childAreasCount !== undefined) {
+    params.set('mp-child-count', String(mountainProject.childAreasCount));
+  }
   if (first && first.providerId !== 'mountain-project') params.set('source', first.providerId);
   for (const s of others) params.set(s.providerId, s.externalId);
   return link(name, '/?' + params);
@@ -191,7 +202,10 @@ async function loadPage() {
   results.textContent = 'Searching climbing guides…';
   const endpoint = browsing ? '/browse?' : '/search?';
   const options = {
-    headers: !key.disabled && key.value.trim() ? { 'X-TheCrag-Key': key.value.trim() } : {},
+    headers: {
+      ...(!key.disabled && key.value.trim() ? { 'X-TheCrag-Key': key.value.trim() } : {}),
+      ...(cragSession ? { 'X-TheCrag-Session': cragSession } : {}),
+    },
     redirect: 'error', signal: controller.signal,
   };
   let finished = false;
@@ -211,6 +225,13 @@ async function loadPage() {
 
   try {
     const response = await fetch(endpoint + params, options);
+    if (controller.signal.aborted) return;
+    if (response.status === 401 && cragSession) {
+      clearSession('Sign-in expired. Sign in again.');
+      cragLogin.open = true;
+      finished = true;
+      return;
+    }
     if (response.status === 400) {
       const message = await response.text();
       finished = true;
@@ -254,6 +275,56 @@ form.onsubmit = event => {
   navigate('/?' + params);
 };
 document.querySelector('#clear').onclick = () => { key.value = ''; };
-window.addEventListener('pagehide', () => { key.value = ''; });
+
+function clearSession(message) {
+  pending?.abort();
+  signingIn?.abort();
+  if (cragSession) results.replaceChildren();
+  cragSession = signingIn = undefined;
+  cragForm.reset();
+  cragForm.hidden = signIn.disabled = false;
+  disconnect.hidden = true;
+  cragStatus.textContent = message;
+}
+
+cragForm.onsubmit = async event => {
+  event.preventDefault();
+  if (cragSession || signingIn) return;
+  const controller = signingIn = new AbortController();
+  signIn.disabled = true;
+  cragStatus.textContent = 'Signing in…';
+  const session = await fetch('/session', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.fromEntries(new FormData(cragForm))),
+    redirect: 'error', signal: controller.signal,
+  }).then(response => response.status === 201 ? response.json() : null).catch(() => null);
+  if (controller.signal.aborted) return;
+  signingIn = undefined;
+  signIn.disabled = false;
+  cragForm.elements.password.value = '';
+  if (!session?.id) {
+    cragStatus.textContent = 'Sign-in failed. Check your details and try again.';
+    return;
+  }
+  cragSession = session.id;
+  cragForm.hidden = true;
+  disconnect.hidden = false;
+  cragStatus.textContent = 'Signed in for 30 minutes in this tab.';
+  loadPage();
+};
+
+function disconnectSession() {
+  const id = cragSession;
+  clearSession(id ? 'Disconnected.' : '');
+  if (id) fetch('/session', {
+    method: 'DELETE', headers: { 'X-TheCrag-Session': id }, keepalive: true, redirect: 'error',
+  }).catch(() => {});
+}
+disconnect.onclick = disconnectSession;
+window.addEventListener('pagehide', () => {
+  key.value = '';
+  disconnectSession();
+});
+window.addEventListener('pageshow', event => { if (event.persisted && !results.firstElementChild) loadPage(); });
 window.addEventListener('popstate', loadPage);
 loadPage();
