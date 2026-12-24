@@ -70,11 +70,17 @@ article .sources { justify-content: flex-end; flex-shrink: 0; max-width: 50% }
 .sources a:hover { text-decoration: underline }
 h2 { margin: 0; font-size: 21px }
 #access { margin: 16px auto 0; font-size: 14px; max-width: 580px }
+#crag-login { margin: 12px auto 0; font-size: 14px; max-width: 580px }
+#crag-form[hidden] { display: none }
+#crag-form { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; align-items: center; margin: 14px 0 }
+#crag-form label { padding: 0; text-align: right }
+#crag-form input { min-width: 0; background: #fffefa; border: 1px solid #cdcbbd; padding: 8px 12px; border-radius: 8px }
+#crag-form .submit { grid-column: 2; justify-self: start; padding: 8px 16px }
 summary { cursor: pointer; font-weight: 600 }
 #access div { display: flex; align-items: center; gap: 8px; margin: 14px 0 }
 #access label { flex: none; padding: 0 }
 #access input, #filter { background: #fffefa; border: 1px solid #cdcbbd; padding: 8px 12px; border-radius: 8px; min-width: 0 }
-#access button, #refine button { text-decoration: underline; text-underline-offset: 4px }
+#access button, #crag-disconnect, #refine button { text-decoration: underline; text-underline-offset: 4px }
 #directory, #results { padding-top: 12px }
 #directory h2, #results h2 { font: bold 36px Georgia, serif; letter-spacing: -1px; margin: 14px 0 8px }
 #filter { max-width: 380px }

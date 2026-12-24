@@ -36,7 +36,7 @@ async function until(signal, action, deferAbort = false) {
   }
 }
 
-function createNativeAdapter(provider, transport, key) {
+function createNativeAdapter(provider, transport, key, signedIn) {
   const metadata = {};
   const paths = new Map();
 
@@ -77,12 +77,13 @@ function createNativeAdapter(provider, transport, key) {
     openbeta: () => new OpenBetaCatalogueAdapter(transport),
     kaya: () => new KayaCatalogueAdapter(transport, async () => null),
     'eight-a': () => new VerticalLifeCatalogueAdapter(transport),
-    thecrag: () => {
-      const Adapter = key ? TheCragApiCatalogueAdapter : TheCragCatalogueAdapter;
-      return new Adapter({ environment: 'production', request: cragRequest });
-    },
+    'thecrag-web': () => signedIn ?? new TheCragCatalogueAdapter({ environment: 'production', request: cragRequest }),
+    'thecrag-api': () => new TheCragApiCatalogueAdapter({ environment: 'production', request: cragRequest }),
   };
-  return { adapter: factories[provider](), metadata, paths };
+  const adapter = provider === 'thecrag'
+    ? (key ? factories['thecrag-api']() : factories['thecrag-web']())
+    : factories[provider]();
+  return { adapter, metadata, paths };
 }
 
 function listingArea(provider, result, metadata) {
@@ -97,7 +98,8 @@ function listingArea(provider, result, metadata) {
   const routeAncestors = routePath?.at(-1)?.name === searchArea.name ? routePath.slice(0, -1).map(location => location.name) : [];
   return {
     externalId: searchArea.externalId, scope: 'area', name: searchArea.name,
-    coordinates: searchArea.coordinates, url, ancestors: metadata.ancestors ?? childAncestors ?? routeAncestors,
+    coordinates: searchArea.coordinates, childAreasCount: searchArea.childAreasCount,
+    url, ancestors: metadata.ancestors ?? childAncestors ?? routeAncestors,
   };
 }
 
@@ -140,9 +142,9 @@ export class ShadowGuides {
     return flight;
   }
 
-  async native(provider, operation, args, signal, key) {
+  async native(provider, operation, args, signal, key, signedIn) {
     const transport = (url, init) => this.request(url, { ...init, signal });
-    const { adapter, metadata, paths } = createNativeAdapter(provider, transport, key);
+    const { adapter, metadata, paths } = createNativeAdapter(provider, transport, key, signedIn);
     try {
       // Give KAYA one event-loop turn to surface completed pages after cancellation.
       const result = await until(signal, () => adapter[operation](...args), provider === 'kaya' && operation === 'getAreaRoutes');
@@ -180,11 +182,11 @@ export class ShadowGuides {
     return result;
   }
 
-  adapters({ key, localOnly, browsing, qualifies, refresh, signal, observe, report }) {
+  adapters({ key, localOnly, browsing, qualifies, refresh, signal, observe, report, signedIn }) {
     const store = this.store;
-    return ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag'].flatMap(provider => {
-      const keyed = provider === 'thecrag' && Boolean(key);
-      if (localOnly && keyed) return [];
+    return ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag-web', ...(key ? ['thecrag-api'] : [])].flatMap(adapterId => {
+      const provider = adapterId.startsWith('thecrag-') ? 'thecrag' : adapterId;
+      const privateRequest = adapterId === 'thecrag-api' || (adapterId === 'thecrag-web' && Boolean(signedIn));
       const listingRequests = new Map();
 
       async function database(action) {
@@ -195,7 +197,7 @@ export class ShadowGuides {
         }
       }
 
-      const call = async (operation, args, bypassCache = keyed) => {
+      const call = async (operation, args) => {
         const start = performance.now();
         const listing = operation === 'getAreaRoutes';
         const kind = operation === 'searchAreas' ? 'area' : 'climb';
@@ -208,13 +210,13 @@ export class ShadowGuides {
         } : { [field]: [], complete: false };
 
         try {
-          if (!store || bypassCache) {
+          if (!store || privateRequest) {
             if (localOnly) {
               status = 'miss';
               return empty;
             }
             const upstream = browsing ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : signal;
-            const { result, metadata } = await this.native(provider, operation, args, upstream, keyed ? key : null);
+            const { result, metadata } = await this.native(adapterId, operation, args, upstream, adapterId === 'thecrag-api' ? key : null, adapterId === 'thecrag-web' ? signedIn : null);
             status = metadata.denied ? 'denied' : providerStatus(result, listing);
             observe(provider, operation, result, metadata, status);
             return result;
@@ -227,7 +229,13 @@ export class ShadowGuides {
           const hasExact = local.some(exact);
           const freshExact = fresh.some(exact);
           const loadShared = () => this.sharedLoad(JSON.stringify([provider, operation, term]), async () => {
-            const value = await this.native(provider, operation, args, AbortSignal.timeout(browsing ? 5000 : 12000));
+            let loadArgs = args;
+            if (listing && provider === 'mountain-project') {
+              const trusted = await database(() => store.area(provider, term));
+              // Only counts recorded from the provider can affect a shared listing.
+              loadArgs = [term, { ...args[1], expectedChildAreasCount: trusted?.childAreasCount ?? undefined }];
+            }
+            const value = await this.native(adapterId, operation, loadArgs, AbortSignal.timeout(browsing ? 5000 : 12000));
             await database(() => listing
               ? this.saveListing(provider, term, value)
               : store.saveSearch(provider, kind, value.result[field]));
@@ -270,19 +278,25 @@ export class ShadowGuides {
           throw error;
         } finally {
           if (status === 'denied') observe(provider, operation, null, {}, status);
-          report({ providerId: provider, operation, status, durationMs: Math.round(performance.now() - start) });
+          report({ providerId: provider, adapterId, operation, status, durationMs: Math.round(performance.now() - start) });
         }
       };
 
-      const adapter = { providerId: provider, search: (...args) => call('search', args) };
+      const adapter = { providerId: provider, adapterId: adapterId === provider ? undefined : adapterId, search: (...args) => call('search', args) };
       if (areaProviders.includes(provider)) {
         adapter.searchAreas = (...args) => call('searchAreas', args);
-        adapter.getAreaRoutes = (id, options) => {
-          // A link's count can change completeness only for the current live request.
-          const hinted = provider === 'mountain-project' && options?.expectedChildAreasCount !== undefined;
-          if (keyed || (hinted && !localOnly)) return call('getAreaRoutes', [id, options], true);
+        adapter.getAreaRoutes = async (id, options) => {
+          if (privateRequest) return call('getAreaRoutes', [id, options]);
           if (!listingRequests.has(id)) listingRequests.set(id, call('getAreaRoutes', [id, options]));
-          return listingRequests.get(id);
+          const result = await listingRequests.get(id);
+          const expected = options?.expectedChildAreasCount;
+          const children = result.childAreas;
+          // A conflicting link only downgrades coverage for this caller.
+          if (provider === 'mountain-project' && expected !== undefined && children?.complete &&
+              expected !== children.areas.length) {
+            return { ...result, childAreas: { ...children, complete: false } };
+          }
+          return result;
         };
       }
       return [adapter];

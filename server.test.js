@@ -292,7 +292,7 @@ test('theCrag application key stays on API calls and never reaches web or other 
   const response = await get('/search?name=Midnight+Lightning', { headers: { 'X-TheCrag-Key': 'test-secret' } });
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const results = await response.json();
-  assert.ok(!request.mock.calls.some(({ arguments: [url] }) => url.includes('/api/lookup/')));
+  assert.ok(request.mock.calls.some(({ arguments: [url] }) => url.includes('/api/lookup/')));
   assert.equal(results.climbs.flatMap(c => c.sources).find(s => s.providerId === 'thecrag').url, 'https://www.thecrag.com/route/42');
   assert.ok(!JSON.stringify(results).includes('test-secret'));
   for (const { arguments: [url, init] } of request.mock.calls) {
@@ -301,6 +301,10 @@ test('theCrag application key stays on API calls and never reaches web or other 
     assert.equal(new Headers(init.headers).get('X-CData-Key'), keyed ? 'key=test-secret;' : null);
     if (keyed) assert.equal(init.redirect, 'error');
   }
+  const cragIssues = results.issues.filter(issue => issue.providerId === 'thecrag');
+  assert.deepEqual(cragIssues.filter(issue => issue.status === 'denied').map(issue => issue.adapterId), ['thecrag-web']);
+  assert.ok(!cragIssues.some(issue => issue.adapterId === 'thecrag-web' && issue.status === 'failed'));
+  assert.ok(results.climbs.flatMap(climb => climb.sources).some(source => source.providerId === 'thecrag' && source.externalId === '42'));
   const next = await (await get('/search?region=Yosemite')).json();
   assert.equal(next.issues.find(r => r.status === 'key-required').providerId, 'thecrag');
   assert.equal(next.issues.find(r => r.providerId === 'thecrag' && r.status === 'denied').sourceLabel, 'theCrag website');

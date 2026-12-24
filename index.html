@@ -55,6 +55,18 @@
           <button type="button" id="clear">Clear</button>
         </div>
       </details>
+      <details id="crag-login" hidden>
+        <summary>theCrag website sign-in <small>(optional)</small></summary>
+        <form id="crag-form" method="post" action="/session" autocomplete="on">
+          <label for="crag-user">Username</label>
+          <input id="crag-user" name="username" autocomplete="username" maxlength="256" required>
+          <label for="crag-password">Password</label>
+          <input id="crag-password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+          <button class="submit">Sign in</button>
+        </form>
+        <p id="crag-status" role="status"></p>
+        <button type="button" id="crag-disconnect" hidden>Disconnect</button>
+      </details>
       <datalist id="regions"></datalist>
     </section>
     <nav aria-label="Example searches">

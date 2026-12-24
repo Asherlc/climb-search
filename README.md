@@ -19,7 +19,7 @@ The lockfile pins the published npm release of `@dofek/climbing-catalogue` at 0.
 
 Set `DATABASE_URL` to a PostgreSQL connection URL to enable the shadow store. Locally, put it in the ignored `.env` file. On Render, set it as a secret environment variable on the web service. Use a database role that can connect and create tables and indexes in the database’s `public` schema. The app creates the schema objects idempotently and enables `pg_trgm` in `public`. If your service role cannot install extensions, have a database administrator run `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public` first. With no `DATABASE_URL`, searches and browse use the guides directly. Database outages fall back to guide lookups and log a rate-limited database warning.
 
-The store records individual anonymous climbs and areas by guide and native ID. A browse listing holds membership and coverage for that native area. A grade or name learned from another lookup is reflected when the listing is next reconstructed. Search terms, response bodies, search coverage and empty search results are never stored. An application-key request bypasses the shadow path for theCrag, while the other public guides retain their normal cache behavior.
+The store records individual anonymous climbs and areas by guide and native ID. A browse listing holds membership and coverage for that native area. A grade or name learned from another lookup is reflected when the listing is next reconstructed. Search terms, response bodies, search coverage and empty search results are never stored. Signed-in theCrag website requests and keyed API requests bypass the shared cache. Anonymous lookups still use it.
 
 A guide can answer from a fresh exact match that satisfies the filters. Each other guide can discover more results. Partial terms and filter misses use guide discovery alongside local name matches. The catalogue still groups matches and applies location filters. Local exact matches carry incomplete discovery coverage. To explicitly check for additional namesakes or new entries, add `refresh=1` to the `/search` or `/browse` request.
 
@@ -37,9 +37,9 @@ Run `npm test` for the offline suite. Set `TEST_DATABASE_URL` to a dedicated Pos
 
 ## theCrag access
 
-The app does not offer username/password sign-in. By default it uses the anonymous website adapter, which theCrag may deny. Entering an approved [application key](https://www.thecrag.com/en/article/api) selects the application API for that request. [Personal logbook keys](https://www.thecrag.com/article/logbookreadapi) only read your ascents. The upgraded catalogue package also provides a website sign-in API, but the app does not use it.
+The website adapter runs anonymously by default. On localhost, **theCrag website sign-in** uses the catalogue’s unofficial `signInToTheCrag` helper. The browser posts your username and password to the local server. The app keeps the session in memory for up to 30 minutes and uses it only in that tab. Select **Disconnect** to end it sooner. The app does not save your password. The provider may deny access.
 
-Use the key field only on trusted localhost or HTTPS deployments. The browser sends the key to this server in a request header. The server passes it only to theCrag application API. Responses use `Cache-Control: no-store`. The app does not store keys. Clear the field or leave the page to remove the key. Keep request headers out of proxy logs.
+An approved [application key](https://www.thecrag.com/en/article/api) adds API results alongside the website results. [Personal logbook keys](https://www.thecrag.com/article/logbookreadapi) only read ascents. Use a trusted server over HTTPS or localhost. The server forwards the key only to theCrag’s API. Keep request bodies and credential headers out of logs.
 
 ## Host on Render
 
@@ -52,6 +52,7 @@ Connect the repository to a new [Render Web Service](https://render.com/docs/web
 - Region and local area filters match labels anywhere in the location path. Both must match when supplied. Missing location labels can hide results. 8a.nu supports climb search and area browsing.
 - The homepage starts with a [Mountain Project](https://www.mountainproject.com/route-guide) snapshot in `directory.json`. Selecting a region asks the shared catalogue for matching areas, then loads their direct subareas and climbs together. Links carry each source's native ID. The server normalizes Mountain Project's empty parent and skips unnamed areas before passing the response to the adapter.
 - A browse view also includes a single unambiguous same-name listing from another guide within 1 km of the selected pin. These nearby guides are labeled. The catalogue decides whether to group each child or climb. Conflicting records stay separate and each source retains its grade and link.
-- KAYA loads climbs and subareas in pages of 25. If a lookup fails, results from other guides remain available.
+- Mountain Project links carry the parent’s subarea count when available. With PostgreSQL enabled, shared lookups use counts recorded from the provider. A conflicting count in a link can flag incomplete results for that request without changing the cached listing.
+- KAYA loads climbs and subareas in pages of 25. If a later page times out, the app can still show completed pages with a partial coverage warning.
 - Providers can restrict requests, change formats or return partial lists. Public requests have a 12-second overall deadline and individual browse requests time out after 5 seconds. Expand **Partial results** or **Guide status** beside the result count for details.
 - Even an exact name can refer to different climbs. Confidence comes from the catalogue. Verify grades, location and access at the linked source.

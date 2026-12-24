@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { ClimbingCatalogue } from '@dofek/climbing-catalogue/catalogue';
 import { catalogueAreasAreNearby, normalizeCatalogueName } from '@dofek/climbing-catalogue/matching';
+import { signInToTheCrag } from '@dofek/climbing-catalogue/thecrag';
 import { ShadowStore } from './shadow-store.js';
 import { ShadowGuides, areaProviders, validAreaId } from './shadow-guides.js';
 
@@ -16,13 +17,13 @@ const assets = new Map([
 function areaRow({ area, sources }) {
   return {
     name: area.name, ancestors: area.ancestors,
-    sources: sources.map(({ attribution, area }) =>
-      attribution.providerId === 'mountain-project' && area.childAreasCount !== undefined
-        ? { ...attribution, childAreasCount: area.childAreasCount } : attribution),
+    sources: sources.map(({ attribution, adapterId, area }) => ({
+      ...attribution, adapterId, childAreasCount: area.childAreasCount,
+    })),
   };
 }
 
-async function lookup(params, guides, { signal, key, browsing, localOnly, childAreasCount }) {
+async function lookup(params, guides, { signal, key, browsing, localOnly, signedIn, childAreasCount }) {
   const name = params.get('name')?.trim();
   const region = params.get('region')?.trim();
   const area = params.get('area')?.trim();
@@ -30,7 +31,6 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
   const providerStatuses = [];
   const result = { areas: [], climbs: [], issues, providerStatuses };
   const mountainAreas = new Map();
-  let denied = false;
 
   const matches = (labels, term) => labels.some(label => normalizeCatalogueName(label).includes(normalizeCatalogueName(term)));
   const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
@@ -38,8 +38,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
   const id = params.get('id');
   const selectedId = provider => provider === sourceId ? id : params.get(provider);
 
-  const catalogue = new ClimbingCatalogue({ adapters: guides.adapters({
-    signal, key, browsing, localOnly,
+  const adapters = guides.adapters({
+    signal, key, browsing, localOnly, signedIn,
     qualifies(provider, kind, item) {
       if (kind === 'climb') return item.setting !== 'indoor' && matchesClimb(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name));
       if (browsing) return item.externalId === selectedId(provider);
@@ -48,13 +48,13 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
     refresh: params.get('refresh') === '1',
     report: status => providerStatuses.push(status),
     observe(provider, operation, found, metadata, status) {
-      if (status === 'denied') denied = true;
       if (status === 'stale') issues.push({ providerId: provider, status: 'stale' });
       if (provider === 'mountain-project' && operation === 'getAreaRoutes' && found?.searchArea.name) {
         mountainAreas.set(found.searchArea.externalId, { ...metadata, title: found.searchArea.name });
       }
     },
-  }) });
+  });
+  const catalogue = new ClimbingCatalogue({ adapters });
 
   function climbRow({ climb, sources }) {
     const outdoor = sources.filter(s => s.climb.setting !== 'indoor');
@@ -71,7 +71,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
   if (browsing) {
     let label = params.get('label')?.trim();
     // Directory links carry each guide's native area ID.
-    const selected = areaProviders.flatMap(providerId => {
+    const selected = adapters.flatMap(({ providerId, adapterId = providerId }) => {
       const externalId = selectedId(providerId);
       if (!externalId) return [];
       const attribution = { providerId, externalId };
@@ -81,7 +81,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
         attribution.sourceLabel = 'Mountain Project';
         attribution.url = 'https://www.mountainproject.com/area/' + externalId;
       }
-      return [{ area, attribution }];
+      return [{ area, attribution, adapterId }];
     });
     // Older bookmarks only carry the Mountain Project ID. Reuse the response
     // when the catalogue loads the combined listing.
@@ -93,7 +93,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
     let sources = selected;
     if (label) {
       const found = await catalogue.searchAreas(label);
-      const sameId = (a, b) => a.attribution.providerId === b.attribution.providerId && a.area.externalId === b.area.externalId;
+      const sameId = (a, b) => a.adapterId === b.adapterId && a.area.externalId === b.area.externalId;
       const groups = found.areas.filter(item => item.sources.some(s => selected.some(a => sameId(s, a))));
       sources = groups.flatMap(item => item.sources);
       for (const chosen of selected) {
@@ -105,7 +105,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
       }
       // A regional view can cover nearby pins while the catalogue continues
       // to decide which individual children and climbs share an identity.
-      const anchor = sources.find(s => s.attribution.providerId === sourceId && s.area.externalId === id);
+      const anchor = sources.find(s => s.attribution.providerId === sourceId && s.area.externalId === id) || sources[0];
       const others = found.areas.filter(item => !groups.includes(item) &&
         normalizeCatalogueName(item.area.name) === normalizeCatalogueName(anchor.area.name || label));
       const nearby = others.filter(item => catalogueAreasAreNearby(anchor.area, item.area, 1000));
@@ -138,15 +138,25 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, childA
       item.sources.some(s => matches(s.area.ancestors, region))).map(areaRow);
     issues.push(...page.issues);
   }
-  const labels = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', 'eight-a': '8a.nu' };
-  if (denied && !issues.some(issue => issue.providerId === 'thecrag' && issue.status === 'failed')) {
-    issues.push({ providerId: 'thecrag', status: 'denied' });
+  const labels = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', 'eight-a': '8a.nu', 'thecrag-web': 'theCrag website', 'thecrag-api': 'theCrag API' };
+  const deniedAdapters = new Set(providerStatuses
+    .filter(item => item.providerId === 'thecrag' && item.status === 'denied')
+    .map(item => item.adapterId));
+  for (let index = 0; index < issues.length; index++) {
+    const issue = issues[index];
+    if (issue.providerId === 'thecrag' && deniedAdapters.has(issue.adapterId) && issue.status === 'failed') {
+      issues[index] = { ...issue, status: 'denied' };
+    }
+  }
+  for (const adapterId of deniedAdapters) {
+    if (!issues.some(issue => issue.providerId === 'thecrag' && issue.adapterId === adapterId && issue.status === 'denied')) {
+      issues.push({ providerId: 'thecrag', adapterId, status: 'denied' });
+    }
   }
   result.issues = issues.map(issue => issue.providerId === 'thecrag' ? {
-    ...issue, sourceLabel: key ? 'theCrag API' : 'theCrag website',
-    status: denied && issue.status === 'failed' ? 'denied' : issue.status,
+    ...issue, sourceLabel: labels[issue.adapterId] ?? 'theCrag website',
   } : { ...issue, sourceLabel: issue.sourceLabel ?? labels[issue.providerId] });
-  if (!key) result.issues.push({ providerId: 'thecrag', sourceLabel: 'theCrag API', status: 'key-required' });
+  if (!key) result.issues.push({ providerId: 'thecrag', adapterId: 'thecrag-api', sourceLabel: 'theCrag API', status: 'key-required' });
   const term = normalizeCatalogueName(name || area || region || '');
   const rank = item => normalizeCatalogueName(item.name || '') === term ? 1 : 0;
   for (const list of [result.areas, result.climbs]) {
@@ -160,16 +170,79 @@ export function createApp(request = fetch, options = {}) {
   const store = options.store ?? ownedStore;
   store?.init().catch(() => store.reportError());
   const guides = new ShadowGuides(request, store);
+  const sessions = new Map();
+  const sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const lifetime = 30 * 60 * 1000;
+  const timedRequest = (input, init = {}) => request(input, {
+    ...init, signal: AbortSignal.any([init.signal, AbortSignal.timeout(12000)].filter(Boolean)),
+  });
   const server = createServer(async (req, res) => {
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     const [path, query] = req.url.split(/\?(.*)/s);
+    const token = req.headers['x-thecrag-session'];
+    if (path === '/session' || token !== undefined) {
+      res.setHeader('Cache-Control', 'no-store');
+      const { host, origin } = req.headers;
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+        && /^(localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host);
+      // Same-origin GETs normally omit Origin. Session changes must supply it.
+      if (!local || (origin !== undefined && origin !== `http://${host}`)
+          || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+        return res.writeHead(403).end('Local same-origin access required.');
+      }
+    }
+    if (path === '/session') {
+      if (!['POST', 'DELETE'].includes(req.method) || (req.method === 'POST' && !req.headers['content-type'])) {
+        return res.writeHead(405, { Allow: 'POST, DELETE' }).end();
+      }
+      if (!req.headers.origin) return res.writeHead(403).end('Origin required.');
+      if (req.method === 'DELETE') {
+        if (!sessionId.test(token)) return res.writeHead(400).end('Invalid session.');
+        clearTimeout(sessions.get(token)?.timer);
+        sessions.delete(token);
+        return res.writeHead(204).end();
+      }
+      if (token !== undefined) return res.writeHead(400).end('Unexpected session.');
+      if (req.headers['content-type'].split(';')[0] !== 'application/json') return res.writeHead(415).end();
+      req.setEncoding('utf8');
+      let body = '';
+      let credentials;
+      try {
+        for await (const chunk of req) {
+          body += chunk;
+          if (Buffer.byteLength(body) > 4096) return res.writeHead(413).end('Sign-in request too large.');
+        }
+        credentials = JSON.parse(body);
+      } catch {
+        return res.writeHead(400).end('Invalid sign-in request.');
+      }
+      const { username, password } = credentials ?? {};
+      if (typeof username !== 'string' || !username.trim() || username.length > 256 ||
+          typeof password !== 'string' || !password || password.length > 1024) {
+        return res.writeHead(400).end('Invalid sign-in request.');
+      }
+      try {
+        const signedIn = await signInToTheCrag({ request: timedRequest, environment: 'production', username: username.trim(), password });
+        if (res.destroyed) return;
+        const id = crypto.randomUUID();
+        const timer = setTimeout(() => sessions.delete(id), lifetime).unref();
+        sessions.set(id, { signedIn, timer, expires: Date.now() + lifetime });
+        return res.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id }));
+      } catch {
+        return res.writeHead(401).end('Sign-in failed. Check your details and try again.');
+      }
+    }
     if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
     const asset = assets.get(path);
     if (asset) return res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' }).end(asset.content);
     if (path !== '/search' && path !== '/browse') return res.writeHead(404).end();
 
     res.setHeader('Cache-Control', 'no-store');
+    const session = sessions.get(token);
+    if (token !== undefined && (!session?.signedIn || session.expires <= Date.now())) {
+      return res.writeHead(401).end('Sign-in expired. Sign in again.');
+    }
     const key = req.headers['x-thecrag-key'];
     if (key && !/^[^\s;,\x7f-\xff]{1,512}$/.test(key)) {
       return res.writeHead(400).end('Invalid theCrag application key format.');
@@ -200,7 +273,9 @@ export function createApp(request = fetch, options = {}) {
     res.on('close', () => controller.abort());
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
     try {
-      const results = await lookup(params, guides, { signal, key, browsing: path === '/browse', localOnly, childAreasCount });
+      const results = await lookup(params, guides, {
+        signal, key, browsing: path === '/browse', localOnly, signedIn: session?.signedIn, childAreasCount,
+      });
       if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(results));
     } catch {
       if (!res.destroyed) res.writeHead(502).end('Provider unavailable. Try again later.');

@@ -226,25 +226,59 @@ test('warm and restart restore adapter entities and directory metadata with live
   assert.deepEqual(rows.map(row => row.native_id), ['456', '457', '123', '789', '790', '791']);
 });
 
-test('Mountain Project child counts affect only the live listing for that request', { skip: !databaseUrl }, async t => {
+test('Mountain Project hints share trusted listings without poisoning other reads', { skip: !databaseUrl }, async t => {
   const { store } = await isolatedStore(t);
-  const fixture = simulatedGuides(url => url.pathname.includes('/areas/')
-    ? projectListing({ child: false }) : projectSearch([areaHit()]));
+  let listingRequests = 0;
+  let failListings = false;
+  let release;
+  let gate = Promise.resolve();
+  const fixture = simulatedGuides(async url => {
+    if (!url.pathname.includes('/areas/')) return projectSearch([areaHit()]);
+    listingRequests += 1;
+    await gate;
+    if (failListings) throw new Error('offline');
+    return Response.json({
+      id: 456, title: wall, parent: { id: 321, name: 'California' }, breadcrumbs: 'California',
+      is_leaf: false, sections: [], access_notes: [], route_type_counts: { total: 1 },
+      children: [areaRoute(123, climbName)],
+    });
+  });
+  await store.saveSearch('mountain-project', 'area', [{
+    externalId: '456', scope: 'area', name: wall, coordinates: null, ancestors: [], childAreasCount: 0,
+  }]);
+  const noCountArea = { externalId: '777', scope: 'area', name: 'No Count', coordinates: null, ancestors: [] };
+  await store.saveSearch('mountain-project', 'area', [noCountArea]);
+  await store.saveSearch('mountain-project', 'area', [noCountArea]);
+  assert.equal(Object.hasOwn(await store.area('mountain-project', '777'), 'childAreasCount'), false);
   const app = await serve(store, fixture.request);
   t.after(() => app.close());
   const url = browse + '&label=Example+Wall';
-  const listingStatus = page => status(page, 'mountain-project', 'getAreaRoutes');
-  assert.equal(listingStatus(await app.get(url)), 'live');
-  const save = t.mock.method(store, 'saveListing');
-  const [matching, conflicting] = await Promise.all([0, 1].map(count => app.get(url + '&mp-child-count=' + count)));
-  assert.equal(listingStatus(matching), 'live');
-  assert.equal(listingStatus(conflicting), 'incomplete');
-  assert.equal(save.mock.callCount(), 0);
-  const preview = await app.get(url + '&mp-child-count=1&local=1');
-  assert.equal(listingStatus(preview), 'local');
-  assert.equal(preview.issues.some(issue => issue.providerId === 'mountain-project' &&
-    issue.message.includes('child-area list')), false);
-  assert.equal(fixture.calls.filter(call => call.path.endsWith('/areas/456')).length, 3);
+  gate = new Promise(resolve => { release = resolve; });
+  const firstReads = [app.get(url + '&mp-child-count=0'), app.get(url + '&mp-child-count=1')];
+  await eventually(() => listingRequests === 1);
+  release();
+  const [matching, conflicting] = await Promise.all(firstReads);
+  assert.equal(listingRequests, 1);
+  assert.equal(status(matching, 'mountain-project', 'getAreaRoutes'), 'incomplete');
+  assert.equal(status(conflicting, 'mountain-project', 'getAreaRoutes'), 'incomplete');
+  assert.ok(!matching.issues.some(issue => issue.providerId === 'mountain-project' && issue.message?.includes('child-area list')));
+  assert.ok(conflicting.issues.some(issue => issue.providerId === 'mountain-project' && issue.message?.includes('child-area list')));
+  assert.deepEqual(ids(matching), ['123']);
+  assert.deepEqual(ids(conflicting), ['123']);
+
+  const [againMatching, againConflicting] = await Promise.all([
+    app.get(url + '&mp-child-count=0'), app.get(url + '&mp-child-count=1'),
+  ]);
+  assert.equal(listingRequests, 1);
+  assert.equal(status(againMatching, 'mountain-project', 'getAreaRoutes'), 'local');
+  assert.ok(!againMatching.issues.some(issue => issue.providerId === 'mountain-project' && issue.message?.includes('child-area list')));
+  assert.ok(againConflicting.issues.some(issue => issue.providerId === 'mountain-project' && issue.message?.includes('child-area list')));
+  assert.deepEqual(ids(againMatching), ['123']);
+
+  failListings = true;
+  const offline = await app.get(url + '&mp-child-count=1&refresh=1');
+  assert.equal(status(offline, 'mountain-project', 'getAreaRoutes'), 'stale');
+  assert.deepEqual(ids(offline), ['123']);
 });
 
 test('anonymous loads are shared across disconnects and empty searches still hit guides', { skip: !databaseUrl }, async t => {
@@ -377,15 +411,15 @@ test('only anonymous theCrag entities enter the shadow database and denied statu
   const requests = ['a', 'a', 'b'].map(suffix =>
     app.get(search(climbName), { headers: { 'X-TheCrag-Key': 'test-' + suffix } }));
   const [a1, a2, b] = await Promise.all(requests);
-  assert.deepEqual(ids(a1), ['123', '42']);
-  assert.deepEqual(ids(a2), ['123', '42']);
-  assert.deepEqual(ids(b), ['123', '43']);
+  assert.deepEqual(ids(a1), ['123', '41', '42']);
+  assert.deepEqual(ids(a2), ['123', '41', '42']);
+  assert.deepEqual(ids(b), ['123', '41', '43']);
   assert.equal(fixture.calls.slice(before).filter(call => call.path.includes('/facet/')).length, 3);
   assert.equal(fixture.projectCalls(), 1);
   assert.ok(!JSON.stringify([a1, a2, b]).includes('test-'));
 
   assert.deepEqual(ids(await app.get(search(climbName, '&local=1'))), ['123', '41']);
-  assert.deepEqual(ids(await app.get(search(climbName, '&local=1'), { headers: { 'X-TheCrag-Key': 'test-b' } })), ['123']);
+  assert.deepEqual(ids(await app.get(search(climbName, '&local=1'), { headers: { 'X-TheCrag-Key': 'test-b' } })), ['123', '41']);
   const denied = await app.get(search('Denied'));
   assert.equal(status(denied, 'thecrag', 'search'), 'denied');
   assert.ok(denied.issues.some(issue => issue.providerId === 'thecrag' && issue.status === 'denied'));
