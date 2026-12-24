@@ -13,7 +13,7 @@ npm start
 
 Open http://127.0.0.1:3000. Try **Midnight Lightning** in **Yosemite** and narrow to **Big Columbia Boulder**. To find places, leave the climb name blank. Run `npm test` for offline tests with simulated provider responses.
 
-The lockfile pins the published npm release of `@dofek/climbing-catalogue` at 0.1.7.
+The lockfile pins the published npm release of `@dofek/climbing-catalogue` at 0.1.10.
 
 ## Shadow database
 
@@ -37,7 +37,7 @@ Run `npm test` for the offline suite. Set `TEST_DATABASE_URL` to a dedicated Pos
 
 ## theCrag access
 
-Version 0.1.7 accepts one adapter per provider and has no username/password sign-in. By default the site uses the anonymous website adapter, which theCrag may deny. Entering an approved [application key](https://www.thecrag.com/en/article/api) selects the application API for that request. [Personal logbook keys](https://www.thecrag.com/article/logbookreadapi) only read your ascents.
+The app does not offer username/password sign-in. By default it uses the anonymous website adapter, which theCrag may deny. Entering an approved [application key](https://www.thecrag.com/en/article/api) selects the application API for that request. [Personal logbook keys](https://www.thecrag.com/article/logbookreadapi) only read your ascents. The upgraded catalogue package also provides a website sign-in API, but the app does not use it.
 
 Use the key field only on trusted localhost or HTTPS deployments. The browser sends the key to this server in a request header. The server passes it only to theCrag application API. Responses use `Cache-Control: no-store`. The app does not store keys. Clear the field or leave the page to remove the key. Keep request headers out of proxy logs.
 
@@ -49,9 +49,9 @@ Connect the repository to a new [Render Web Service](https://render.com/docs/web
 
 ## Interpreting results
 
-- Region and local area filters match labels anywhere in the location path. Both must match when supplied. Missing location labels can hide results. The 8a.nu adapter supports climb search and does not implement area lookup.
+- Region and local area filters match labels anywhere in the location path. Both must match when supplied. Missing location labels can hide results. Climb Search uses 8a.nu for climb searches only.
 - The homepage starts with a [Mountain Project](https://www.mountainproject.com/route-guide) snapshot in `directory.json`. Selecting a region asks the shared catalogue for matching areas, then loads their direct subareas and climbs together. Links carry each source's native ID. The server normalizes Mountain Project's empty parent and skips unnamed areas before passing the response to the adapter.
 - A browse view also includes a single unambiguous same-name listing from another guide within 1 km of the selected pin. These nearby guides are labeled. The catalogue decides whether to group each child or climb. Conflicting records stay separate and each source retains its grade and link.
-- KAYA name search is available. The 0.1.7 adapter requests 100 climbs in one area lookup, which KAYA can reject. Other guides' results remain available when that happens.
+- KAYA loads climbs and subareas in pages of 25. If a lookup fails, results from other guides remain available.
 - Providers can restrict requests, change formats or return partial lists. Public requests have a 12-second overall deadline and individual browse requests time out after 5 seconds. Expand **Partial results** or **Guide status** beside the result count for details.
 - Even an exact name can refer to different climbs. Confidence comes from the catalogue. Verify grades, location and access at the linked source.
