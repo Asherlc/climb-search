@@ -39,6 +39,10 @@ async function upsert(client, provider, rows) {
           'coordinates', coalesce(nullif(excluded.payload->'coordinates', 'null'::jsonb),
             shadow_entities.payload->'coordinates', 'null'::jsonb)
         )
+        || jsonb_strip_nulls(jsonb_build_object(
+          'childAreasCount', coalesce(nullif(excluded.payload->'childAreasCount', 'null'::jsonb),
+            shadow_entities.payload->'childAreasCount')
+        ))
       ELSE excluded.payload END
   `, [provider, JSON.stringify([...unique.values()])]);
 }
@@ -112,6 +116,14 @@ export class ShadowStore {
         public.similarity(name, $3) DESC, fresh DESC, native_id LIMIT 250
     `, [provider, kind, term, kind === 'climb' ? day : 30 * day, kind === 'climb' ? 7 : 90]);
     return rows;
+  }
+
+  async area(provider, id) {
+    await this.init();
+    const { rows: [row] } = await this.pool.query(`
+      SELECT payload FROM shadow_entities WHERE provider = $1 AND kind = 'area' AND native_id = $2
+    `, [provider, id]);
+    return row?.payload;
   }
 
   async saveSearch(provider, kind, items) {

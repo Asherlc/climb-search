@@ -98,7 +98,8 @@ function listingArea(provider, result, metadata) {
   const routeAncestors = routePath?.at(-1)?.name === searchArea.name ? routePath.slice(0, -1).map(location => location.name) : [];
   return {
     externalId: searchArea.externalId, scope: 'area', name: searchArea.name,
-    coordinates: searchArea.coordinates, url, ancestors: metadata.ancestors ?? childAncestors ?? routeAncestors,
+    coordinates: searchArea.coordinates, childAreasCount: searchArea.childAreasCount,
+    url, ancestors: metadata.ancestors ?? childAncestors ?? routeAncestors,
   };
 }
 
@@ -196,7 +197,7 @@ export class ShadowGuides {
         }
       }
 
-      const call = async (operation, args, bypassCache = privateRequest) => {
+      const call = async (operation, args) => {
         const start = performance.now();
         const listing = operation === 'getAreaRoutes';
         const kind = operation === 'searchAreas' ? 'area' : 'climb';
@@ -209,7 +210,7 @@ export class ShadowGuides {
         } : { [field]: [], complete: false };
 
         try {
-          if (!store || bypassCache) {
+          if (!store || privateRequest) {
             if (localOnly) {
               status = 'miss';
               return empty;
@@ -228,7 +229,17 @@ export class ShadowGuides {
           const hasExact = local.some(exact);
           const freshExact = fresh.some(exact);
           const loadShared = () => this.sharedLoad(JSON.stringify([provider, operation, term]), async () => {
-            const value = await this.native(adapterId, operation, args, AbortSignal.timeout(browsing ? 5000 : 12000));
+            let loadArgs = args;
+            if (listing && provider === 'mountain-project') {
+              const trusted = await database(() => store.area(provider, term));
+              const options = { ...args[1] };
+              delete options.expectedChildAreasCount;
+              if (trusted?.childAreasCount !== undefined && trusted.childAreasCount !== null) {
+                options.expectedChildAreasCount = trusted.childAreasCount;
+              }
+              loadArgs = [args[0], options];
+            }
+            const value = await this.native(adapterId, operation, loadArgs, AbortSignal.timeout(browsing ? 5000 : 12000));
             await database(() => listing
               ? this.saveListing(provider, term, value)
               : store.saveSearch(provider, kind, value.result[field]));
@@ -279,11 +290,16 @@ export class ShadowGuides {
       if (areaProviders.includes(provider)) {
         adapter.searchAreas = (...args) => call('searchAreas', args);
         adapter.getAreaRoutes = (id, options) => {
-          // A link's count can change completeness only for the current live request.
-          const hinted = provider === 'mountain-project' && options?.expectedChildAreasCount !== undefined;
-          if (privateRequest || (hinted && !localOnly)) return call('getAreaRoutes', [id, options], true);
-          if (!listingRequests.has(id)) listingRequests.set(id, call('getAreaRoutes', [id, options]));
-          return listingRequests.get(id);
+          const pending = privateRequest
+            ? call('getAreaRoutes', [id, options])
+            : (listingRequests.get(id) ?? listingRequests.set(id, call('getAreaRoutes', [id, options])).get(id));
+          return pending.then(result => {
+            const expected = options?.expectedChildAreasCount;
+            const children = result.childAreas;
+            if (provider !== 'mountain-project' || expected === undefined || !children?.complete ||
+                expected === children.areas.length) return result;
+            return { ...result, childAreas: { ...children, complete: false } };
+          });
         };
       }
       return [adapter];
