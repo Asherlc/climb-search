@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS shadow_listing_state (
   complete boolean NOT NULL, PRIMARY KEY (provider, area_id)
 );
 ALTER TABLE shadow_listing_state ADD COLUMN IF NOT EXISTS context jsonb;
+CREATE TABLE IF NOT EXISTS shadow_details (
+  provider text NOT NULL, kind text NOT NULL, native_id text NOT NULL,
+  payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (provider, kind, native_id)
+);
 `;
 
 const day = 24 * 60 * 60 * 1000;
@@ -209,6 +214,24 @@ export class ShadowStore {
         `, [provider, id]);
       }
     });
+  }
+
+  async detail(provider, kind, id) {
+    await this.init();
+    const { rows: [row] } = await this.pool.query(`
+      SELECT payload, updated_at > now() - interval '1 day' AS fresh
+      FROM shadow_details WHERE provider = $1 AND kind = $2 AND native_id = $3
+    `, [provider, kind, id]);
+    return row;
+  }
+
+  async saveDetail(provider, kind, id, payload) {
+    if (!payload) return;
+    await this.init();
+    await this.pool.query(`
+      INSERT INTO shadow_details (provider, kind, native_id, payload) VALUES ($1,$2,$3,$4)
+      ON CONFLICT (provider,kind,native_id) DO UPDATE SET payload=excluded.payload, updated_at=now()
+    `, [provider, kind, id, payload]);
   }
 
   close() {

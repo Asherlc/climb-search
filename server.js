@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { ClimbingCatalogue } from '@dofek/climbing-catalogue/catalogue';
 import { catalogueAreasAreNearby, normalizeCatalogueName } from '@dofek/climbing-catalogue/matching';
 import { signInToTheCrag } from '@dofek/climbing-catalogue/thecrag';
+import { detailTarget, readDetail } from './detail.js';
 import { ShadowStore } from './shadow-store.js';
 import { ShadowGuides, areaProviders, validAreaId } from './shadow-guides.js';
 
@@ -31,6 +32,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const providerStatuses = [];
   const result = { areas: [], climbs: [], issues, providerStatuses };
   const mountainAreas = new Map();
+  const labels = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', 'eight-a': '8a.nu', 'thecrag-web': 'theCrag website', 'thecrag-api': 'theCrag API' };
+  const contexts = new Map();
 
   const matches = (labels, term) => labels.some(label => normalizeCatalogueName(label).includes(normalizeCatalogueName(term)));
   const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
@@ -49,6 +52,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     report: status => providerStatuses.push(status),
     observe(provider, operation, found, metadata, status) {
       if (status === 'stale') issues.push({ providerId: provider, status: 'stale' });
+      const area = found?.searchArea;
+      if (area?.context) contexts.set(provider + ':' + area.externalId, area.context);
       if (provider === 'mountain-project' && operation === 'getAreaRoutes' && found?.searchArea.name) {
         mountainAreas.set(found.searchArea.externalId, { ...metadata, title: found.searchArea.name });
       }
@@ -58,8 +63,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
 
   function climbRow({ climb, sources }) {
     const outdoor = sources.filter(s => s.climb.setting !== 'indoor');
-    const rows = outdoor.map(({ climb, attribution, confidence }) => ({
-      ...attribution, confidence, grade: climb.grade,
+    const rows = outdoor.map(({ climb, attribution, confidence, adapterId }) => ({
+      ...attribution, adapterId, confidence, grade: climb.grade,
       areas: climb.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name),
     }));
     if (!rows.length) return [];
@@ -80,6 +85,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
         if (childAreasCount !== undefined) area.childAreasCount = childAreasCount;
         attribution.sourceLabel = 'Mountain Project';
         attribution.url = 'https://www.mountainproject.com/area/' + externalId;
+      } else if (providerId === 'thecrag') {
+        attribution.url = 'https://www.thecrag.com/en/climbing/world/area/' + externalId;
       }
       return [{ area, attribution, adapterId }];
     });
@@ -123,7 +130,14 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     const mountainArea = mountainAreas.get(sources.find(s => s.attribution.providerId === 'mountain-project')?.area.externalId);
     result.name = mountainArea?.title || sources[0].area.name || label || 'Area';
     result.parent = mountainArea?.parent;
-    result.sources = sources.map(s => s.attribution).filter(a => a.url);
+    result.sources = sources.map(({ attribution, adapterId }) => {
+      const { providerId, externalId } = attribution;
+      const context = contexts.get(providerId + ':' + externalId);
+      return {
+        ...attribution, adapterId, url: attribution.url ?? context?.url,
+        sourceLabel: attribution.sourceLabel ?? labels[adapterId] ?? labels[providerId], statistics: context?.statistics,
+      };
+    }).filter(source => source.url);
     result.areas = page.childAreas.map(areaRow);
     result.climbs = page.climbs.flatMap(climbRow);
     issues.push(...page.issues);
@@ -138,7 +152,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
       item.sources.some(s => matches(s.area.ancestors, region))).map(areaRow);
     issues.push(...page.issues);
   }
-  const labels = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', 'eight-a': '8a.nu', 'thecrag-web': 'theCrag website', 'thecrag-api': 'theCrag API' };
+
   const deniedAdapters = new Set(providerStatuses
     .filter(item => item.providerId === 'thecrag' && item.status === 'denied')
     .map(item => item.adapterId));
@@ -236,7 +250,7 @@ export function createApp(request = fetch, options = {}) {
     if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
     const asset = assets.get(path);
     if (asset) return res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' }).end(asset.content);
-    if (path !== '/search' && path !== '/browse') return res.writeHead(404).end();
+    if (path !== '/search' && path !== '/browse' && path !== '/detail') return res.writeHead(404).end();
 
     res.setHeader('Cache-Control', 'no-store');
     const session = sessions.get(token);
@@ -256,7 +270,10 @@ export function createApp(request = fetch, options = {}) {
     const area = params.get('area')?.trim() || '';
     const region = params.get('region')?.trim() || '';
     const id = params.get('id');
-    if (path === '/browse') {
+    const target = path === '/detail' && detailTarget(params);
+    if (path === '/detail') {
+      if (!target) return res.writeHead(400).end('Invalid detail source.');
+    } else if (path === '/browse') {
       const hasProject = sourceId === 'mountain-project' || params.has('mountain-project');
       if (!validAreaId(sourceId, id) ||
           (rawChildAreasCount !== null && (!hasProject ||
@@ -273,9 +290,11 @@ export function createApp(request = fetch, options = {}) {
     res.on('close', () => controller.abort());
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
     try {
-      const results = await lookup(params, guides, {
-        signal, key, browsing: path === '/browse', localOnly, signedIn: session?.signedIn, childAreasCount,
-      });
+      const options = { signal, key, signedIn: session?.signedIn, localOnly };
+      const results = target
+        ? await readDetail(guides, target, { ...options, refresh: params.get('refresh') === '1' })
+        : await lookup(params, guides, { ...options, browsing: path === '/browse', childAreasCount });
+      if (!results) return res.writeHead(204).end();
       if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(results));
     } catch {
       if (!res.destroyed) res.writeHead(502).end('Provider unavailable. Try again later.');
