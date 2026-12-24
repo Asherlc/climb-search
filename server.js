@@ -37,7 +37,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
 
   const matches = (labels, term) => labels.some(label => normalizeCatalogueName(label).includes(normalizeCatalogueName(term)));
   const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
-  const sourceId = params.get('source') || 'mountain-project';
+  const sourceId = params.get('source') || (params.has('id') ? 'mountain-project' : '');
   const id = params.get('id');
   const selectedId = provider => provider === sourceId ? id : params.get(provider);
 
@@ -81,6 +81,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
       if (!externalId) return [];
       const attribution = { providerId, externalId };
       const area = { externalId };
+      const rawCount = providerId === 'mountain-project' ? params.get('mp-child-count') : null;
+      if (rawCount !== null) area.childAreasCount = Number(rawCount);
       if (providerId === 'mountain-project') {
         if (childAreasCount !== undefined) area.childAreasCount = childAreasCount;
         attribution.sourceLabel = 'Mountain Project';
@@ -128,7 +130,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     }
     const page = initial && sources.length === 1 ? initial : await catalogue.getAreaRoutes({ sources });
     const mountainArea = mountainAreas.get(sources.find(s => s.attribution.providerId === 'mountain-project')?.area.externalId);
-    result.name = mountainArea?.title || sources[0].area.name || label || 'Area';
+    result.name = sources.find(s => s.area.name)?.area.name || mountainArea?.title || label || 'Area';
     result.parent = mountainArea?.parent;
     result.sources = sources.map(({ attribution, adapterId }) => {
       const { providerId, externalId } = attribution;
