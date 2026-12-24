@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "@dofek/climbing-catalogue": "0.1.7",
+    "@dofek/climbing-catalogue": "0.1.10",
     "pg": "^8.23.1"
   },
   "name": "climb-search",
