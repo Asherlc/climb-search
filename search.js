@@ -1,0 +1,259 @@
+const results = document.querySelector('#results');
+const directory = document.querySelector('#directory');
+const refine = document.querySelector('#refine');
+const form = document.querySelector('form[role=search]');
+const key = document.querySelector('#key');
+if (!window.isSecureContext) {
+  key.disabled = true;
+  key.placeholder = 'Use HTTPS or localhost';
+}
+
+function element(tag, text = '', className = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
+}
+
+function link(label, href) {
+  const anchor = element('a', label);
+  anchor.href = href;
+  return anchor;
+}
+
+function areaLink({ name, id, sources = [] }) {
+  const [first, ...others] = sources;
+  const params = new URLSearchParams({ browse: first?.externalId || id, label: name });
+  if (first && first.providerId !== 'mountain-project') params.set('source', first.providerId);
+  for (const s of others) params.set(s.providerId, s.externalId);
+  return link(name, '/?' + params);
+}
+
+function sourceLinks(sources) {
+  const links = element('div', '', 'sources');
+  const seen = new Set();
+  for (const source of sources) {
+    if (seen.has(source.url)) continue;
+    seen.add(source.url);
+    const label = [source.sourceLabel, source.grade].filter(Boolean).join(' · ');
+    const anchor = link(label + ' ↗', source.url);
+    if (source.areas?.length) anchor.title = source.areas.join(' › ');
+    links.append(anchor);
+  }
+  return links;
+}
+
+function areaRow(item, showPath) {
+  const row = element('article');
+  const info = element('div');
+  info.append(areaLink(item));
+  if (showPath && item.ancestors.length) info.append(element('p', item.ancestors.join(' › ')));
+  row.append(info, sourceLinks(item.sources));
+  return row;
+}
+
+function climbRow(item) {
+  const row = element('article');
+  const info = element('div');
+  const path = item.sources.map(s => s.areas).sort((a, b) => b.length - a.length)[0];
+  const confidence = [...new Set(item.sources.map(s => s.confidence).filter(Boolean))];
+  info.append(element('strong', item.name || 'Unnamed climb'));
+  if (path.length) info.append(element('p', path.join(' › ')));
+  info.append(element('small', [item.kind, ...confidence.map(c => c + ' match')].filter(Boolean).join(' · ')));
+  row.append(info, sourceLinks(item.sources));
+  return row;
+}
+
+function resultHeading(title, count, issues = []) {
+  const header = element('div', '', 'result-heading');
+  const heading = element('h3', title);
+  heading.append(element('span', count));
+  header.append(heading);
+  const reasons = {
+    denied: 'Access denied', failed: 'Unavailable', unnamed: 'Unnamed area skipped',
+    incomplete: 'May be incomplete', stale: 'Older local data', unsupported: 'No area lookup',
+  };
+  const guides = new Map();
+  for (const { sourceLabel, status } of issues) {
+    if (!reasons[status]) continue;
+    const label = sourceLabel === 'theCrag website' ? 'theCrag' : sourceLabel;
+    const notes = guides.get(label) || new Set();
+    notes.add(reasons[status]);
+    guides.set(label, notes);
+  }
+  if (!guides.size) return header;
+  const details = element('details', '', 'coverage');
+  const list = element('dl');
+  for (const [guide, notes] of guides) {
+    list.append(element('dt', guide), element('dd', [...notes].join(' · ')));
+  }
+  const partial = issues.some(i => ['failed', 'denied', 'unnamed', 'stale'].includes(i.status));
+  details.append(element('summary', partial ? 'Partial results' : 'Guide status'), list);
+  header.append(details);
+  return header;
+}
+
+function render(data, browsing) {
+  results.replaceChildren();
+  if (data.provisional) results.append(element('p', 'Provisional results from local climbing data. Checking guides…'));
+  if (browsing) {
+    const trail = element('div');
+    trail.append(link('All regions', '/#directory'));
+    if (data.parent) trail.append(' › ', areaLink(data.parent));
+    results.append(trail, element('h2', data.name), sourceLinks(data.sources));
+    if (data.nearby?.length) {
+      results.append(element('small', 'Includes nearby places with the same name within 1 km from ' + data.nearby.join(', ') + '.'));
+    }
+    form.elements.region.value = data.name;
+  }
+  if (data.areas.length) {
+    results.append(resultHeading(browsing ? 'Subareas' : 'Areas', data.areas.length, data.issues),
+      ...data.areas.map(area => areaRow(area, !browsing)));
+  }
+  if (data.climbs.length) {
+    results.append(resultHeading('Climbs', data.climbs.length, data.areas.length ? [] : data.issues),
+      ...data.climbs.map(climbRow));
+  }
+  if (!data.areas.length && !data.climbs.length) {
+    results.append(resultHeading('Results', 0, data.issues),
+      element('p', browsing ? 'No direct subareas or climbs returned.' : 'No matches returned. Try a different name or clear a filter.'));
+  }
+  if (data.otherAreas?.length) {
+    results.append(element('h3', 'Other areas with this name'), ...data.otherAreas.map(area => areaRow(area, true)));
+  }
+  const labels = new Set(data.areas.map(a => a.name).concat(
+    data.climbs.flatMap(c => c.sources.flatMap(s => s.areas))));
+  document.querySelector('#regions').replaceChildren(...Array.from(labels, label => new Option(label)));
+}
+
+async function showDirectory() {
+  directory.hidden = false;
+  if (directory.querySelector('.places')) return;
+  const data = await fetch('/directory.json').then(response => response.json());
+  const groups = [];
+  for (const [region, places] of Object.entries(data)) {
+    const section = element('section');
+    const grid = element('div', '', 'places');
+    grid.append(...Object.entries(places).map(([name, id]) => areaLink({ name, id })));
+    section.append(element('h3', region), grid);
+    groups.push(section);
+    directory.append(section);
+  }
+  document.querySelector('#filter').oninput = event => {
+    const value = event.target.value.toLowerCase().trim();
+    for (const group of groups) {
+      const showAll = group.querySelector('h3').textContent.toLowerCase().includes(value);
+      for (const a of group.querySelectorAll('a')) {
+        a.hidden = !showAll && !a.textContent.toLowerCase().includes(value);
+      }
+      group.hidden = !group.querySelector('a:not([hidden])');
+    }
+    document.querySelector('#empty').hidden = groups.some(group => !group.hidden);
+  };
+}
+
+let pending;
+async function loadPage() {
+  pending?.abort();
+  const controller = new AbortController();
+  pending = controller;
+  const params = new URLSearchParams(location.search);
+  const browsing = params.has('browse');
+  const home = !browsing && !['name', 'region', 'area'].some(field => params.has(field));
+  for (const input of form.querySelectorAll('input')) input.value = params.get(input.name) || '';
+  document.body.classList.toggle('searching', !home);
+  directory.hidden = !home;
+  refine.replaceChildren();
+  results.replaceChildren();
+  if (home) {
+    try { await showDirectory(); }
+    catch {
+      if (!controller.signal.aborted) results.textContent = 'Directory unavailable. Try searching by region above.';
+    }
+    if (!controller.signal.aborted && location.hash === '#directory') directory.scrollIntoView();
+    return;
+  }
+  if (browsing) {
+    params.set('id', params.get('browse'));
+    params.delete('browse');
+  } else {
+    for (const field of ['region', 'area']) {
+      if (!params.get(field)) continue;
+      const clear = element('button', 'Clear ' + field + ' ×');
+      clear.onclick = () => {
+        form.elements[field].value = '';
+        if (Array.from(new FormData(form).values()).some(value => value.trim())) form.requestSubmit();
+        else location.href = '/';
+      };
+      refine.append(clear);
+    }
+  }
+  results.textContent = 'Searching climbing guides…';
+  const endpoint = browsing ? '/browse?' : '/search?';
+  const options = {
+    headers: !key.disabled && key.value.trim() ? { 'X-TheCrag-Key': key.value.trim() } : {},
+    redirect: 'error', signal: controller.signal,
+  };
+  let finished = false;
+  let previewShown = false;
+  const preview = new URLSearchParams(params);
+  preview.set('local', '1');
+  const previewReady = fetch(endpoint + preview, options).then(async response => {
+    if (response.status !== 200) return;
+    const data = await response.json();
+    if (finished || controller.signal.aborted) return;
+    const hasListing = browsing && data.providerStatuses.some(item =>
+      item.operation === 'getAreaRoutes' && ['local', 'stale'].includes(item.status));
+    if (!hasListing && !data.areas.length && !data.climbs.length) return;
+    render({ ...data, provisional: true }, browsing);
+    previewShown = true;
+  }).catch(() => {});
+
+  try {
+    const response = await fetch(endpoint + params, options);
+    if (response.status === 400) {
+      const message = await response.text();
+      finished = true;
+      if (!controller.signal.aborted) results.textContent = message;
+      return;
+    }
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    finished = true;
+    if (!controller.signal.aborted) render(data, browsing);
+  } catch {
+    await previewReady;
+    if (controller.signal.aborted) return;
+    if (previewShown) results.firstElementChild.textContent = 'Provisional local results. The guide search was unavailable.';
+    else results.textContent = 'Search failed. Check your connection and try again.';
+  }
+}
+
+function navigate(href) {
+  history.pushState(null, '', href);
+  window.scrollTo(0, 0);
+  loadPage();
+}
+
+document.addEventListener('click', event => {
+  const a = event.target.closest('a');
+  if (!a || a.origin !== location.origin || !a.search || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  navigate(a.href);
+});
+form.onsubmit = event => {
+  event.preventDefault();
+  const params = new URLSearchParams(new FormData(form));
+  for (const [field, value] of [...params]) if (!value.trim()) params.delete(field);
+  if (!params.size) {
+    form.elements.name.setCustomValidity('Enter a climb, region or local area.');
+    form.reportValidity();
+    form.elements.name.setCustomValidity('');
+    return;
+  }
+  navigate('/?' + params);
+};
+document.querySelector('#clear').onclick = () => { key.value = ''; };
+window.addEventListener('pagehide', () => { key.value = ''; });
+window.addEventListener('popstate', loadPage);
+loadPage();

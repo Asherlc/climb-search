@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Climb Search | Outdoor routes and boulders</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/search.js"></script>
+</head>
+<body>
+  <header>
+    <a href="/" class="brand">
+      <svg viewBox="0 0 44 34" width="42" height="34" aria-hidden="true">
+        <circle cx="32" cy="8" r="6" fill="#df602f"/>
+        <path d="M1 30 18 3l10 15 4-5 11 17H32L18 10 6 30zm10 0 8-13 9 13Z" fill="currentColor"/>
+      </svg>
+      Climb Search
+    </a>
+    <button popovertarget="help" class="help">How it works <span aria-hidden="true">?</span></button>
+    <aside id="help" popover>
+      <button popovertarget="help" aria-label="Close">×</button>
+      <h2>How it works</h2>
+      <p>Search OpenBeta, Mountain Project, KAYA, 8a.nu and theCrag. Add a region, a local area or both to narrow the results. Missing location labels can hide matches.</p>
+      <p>Leave the climb name blank to look up places. Each area or climb has links to its guides. The catalogue groups matching records and keeps uncertain matches separate.</p>
+      <p>Matches are suggestions. Follow the source links to check the route, conditions and access.</p>
+    </aside>
+  </header>
+  <main>
+    <div class="landing">
+    <section class="hero">
+      <h1>Find your <em>climb.</em></h1>
+      <p>Search climbs and regions across five climbing guides.</p>
+      <form action="/" role="search">
+        <label>Climb name
+          <input name="name" maxlength="120" placeholder="Midnight Lightning">
+        </label>
+        <label>Region
+          <input name="region" maxlength="120" placeholder="Yosemite" list="regions">
+        </label>
+        <label>Local area
+          <input name="area" maxlength="120" placeholder="Crag or wall">
+        </label>
+        <button class="submit">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"/><path d="m15 15 7 7"/>
+          </svg>
+          Search
+        </button>
+      </form>
+      <details id="access">
+        <summary>theCrag application key <small>(optional)</small></summary>
+        <div>
+          <label for="key">Application key</label>
+          <input type="password" autocomplete="off" spellcheck="false" id="key" maxlength="512" placeholder="Enter an approved key">
+          <button type="button" id="clear">Clear</button>
+        </div>
+      </details>
+      <datalist id="regions"></datalist>
+    </section>
+    <nav aria-label="Example searches">
+      Try
+      <a href="/?name=Midnight+Lightning">Midnight Lightning</a>
+      <a href="/?name=The+Nose">The Nose</a>
+      <a href="/?region=Yosemite">Yosemite</a>
+      <a href="#directory">Browse regions ↓</a>
+    </nav>
+    </div>
+    <section id="directory" hidden>
+      <h2>Browse by region</h2>
+      <p>Start with the regions listed by <a href="https://www.mountainproject.com/route-guide">Mountain Project</a></p>
+      <input id="filter" type="search" aria-label="Filter the directory" placeholder="Filter countries and states">
+      <p id="empty" hidden>No places match this filter.</p>
+    </section>
+    <div id="refine"></div>
+    <div id="results" role="status"></div>
+  </main>
+</body>
+</html>

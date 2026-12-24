@@ -1,0 +1,202 @@
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { ClimbingCatalogue } from '@dofek/climbing-catalogue/catalogue';
+import { catalogueAreasAreNearby, normalizeCatalogueName } from '@dofek/climbing-catalogue/matching';
+import { ShadowStore } from './shadow-store.js';
+import { ShadowGuides, areaProviders, validAreaId } from './shadow-guides.js';
+
+const assets = new Map([
+  ['/', 'text/html', 'index.html'],
+  ['/style.css', 'text/css', 'style.css'],
+  ['/search.js', 'text/javascript', 'search.js'],
+  ['/valley.svg', 'image/svg+xml', 'valley.svg'],
+  ['/directory.json', 'application/json', 'directory.json'],
+].map(([path, type, file]) => [path, { type, content: readFileSync(new URL(file, import.meta.url)) }]));
+
+function areaRow({ area, sources }) {
+  return {
+    name: area.name, ancestors: area.ancestors,
+    sources: sources.map(source => source.attribution),
+  };
+}
+
+async function lookup(params, guides, { signal, key, browsing, localOnly }) {
+  const name = params.get('name')?.trim();
+  const region = params.get('region')?.trim();
+  const area = params.get('area')?.trim();
+  const issues = [];
+  const providerStatuses = [];
+  const result = { areas: [], climbs: [], issues, providerStatuses };
+  const mountainAreas = new Map();
+  let denied = false;
+
+  const matches = (labels, term) => labels.some(label => normalizeCatalogueName(label).includes(normalizeCatalogueName(term)));
+  const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
+  const sourceId = params.get('source') || 'mountain-project';
+  const id = params.get('id');
+  const selectedId = provider => provider === sourceId ? id : params.get(provider);
+
+  const catalogue = new ClimbingCatalogue({ adapters: guides.adapters({
+    signal, key, browsing, localOnly,
+    qualifies(provider, kind, item) {
+      if (kind === 'climb') return item.setting !== 'indoor' && matchesClimb(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name));
+      if (browsing) return item.externalId === selectedId(provider);
+      return !area || !region || matches(item.ancestors, region);
+    },
+    refresh: params.get('refresh') === '1',
+    report: status => providerStatuses.push(status),
+    observe(provider, operation, found, metadata, status) {
+      if (status === 'denied') denied = true;
+      if (status === 'stale') issues.push({ providerId: provider, status: 'stale' });
+      if (provider === 'mountain-project' && operation === 'getAreaRoutes' && found?.searchArea.name) {
+        mountainAreas.set(found.searchArea.externalId, { ...metadata, title: found.searchArea.name });
+      }
+    },
+  }) });
+
+  function climbRow({ climb, sources }) {
+    const outdoor = sources.filter(s => s.climb.setting !== 'indoor');
+    const rows = outdoor.map(({ climb, attribution, confidence }) => ({
+      ...attribution, confidence, grade: climb.grade,
+      areas: climb.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name),
+    }));
+    if (!rows.length) return [];
+    const labels = rows.flatMap(s => s.areas);
+    if (!browsing && !matchesClimb(labels)) return [];
+    return [{ name: climb.name, kind: climb.kind, sources: rows }];
+  }
+
+  if (browsing) {
+    let label = params.get('label')?.trim();
+    // Directory links carry each guide's native area ID.
+    const selected = areaProviders.flatMap(providerId => {
+      const externalId = selectedId(providerId);
+      if (!externalId) return [];
+      const attribution = { providerId, externalId };
+      if (providerId === 'mountain-project') {
+        attribution.sourceLabel = 'Mountain Project';
+        attribution.url = 'https://www.mountainproject.com/area/' + externalId;
+      }
+      return [{ area: { externalId }, attribution }];
+    });
+    // Older bookmarks only carry the Mountain Project ID. Reuse the response
+    // when the catalogue loads the combined listing.
+    let initial;
+    if (!label && selected.length === 1 && sourceId === 'mountain-project') {
+      initial = await catalogue.getAreaRoutes({ sources: selected });
+      label = mountainAreas.get(id)?.title;
+    }
+    let sources = selected;
+    if (label) {
+      const found = await catalogue.searchAreas(label);
+      const sameId = (a, b) => a.attribution.providerId === b.attribution.providerId && a.area.externalId === b.area.externalId;
+      const groups = found.areas.filter(item => item.sources.some(s => selected.some(a => sameId(s, a))));
+      sources = groups.flatMap(item => item.sources);
+      sources.push(...selected.filter(a => !sources.some(s => sameId(s, a))));
+      // A regional view can cover nearby pins while the catalogue continues
+      // to decide which individual children and climbs share an identity.
+      const anchor = sources.find(s => s.attribution.providerId === sourceId && s.area.externalId === id);
+      const others = found.areas.filter(item => !groups.includes(item) &&
+        normalizeCatalogueName(item.area.name) === normalizeCatalogueName(anchor.area.name || label));
+      const nearby = others.filter(item => catalogueAreasAreNearby(anchor.area, item.area, 1000));
+      const included = nearby.filter(item => item.sources.every(s =>
+        !sources.some(a => a.attribution.providerId === s.attribution.providerId) &&
+        !nearby.some(other => other !== item && other.sources.some(a => a.attribution.providerId === s.attribution.providerId))));
+      if (included.length) {
+        result.nearby = included.flatMap(item => item.sources.map(s => s.attribution.sourceLabel));
+        sources.push(...included.flatMap(item => item.sources));
+      }
+      result.otherAreas = others.filter(item => !included.includes(item)).map(areaRow);
+      issues.push(...found.issues.filter(issue => issue.status === 'failed' || issue.status === 'incomplete'));
+    }
+    const page = initial && sources.length === 1 ? initial : await catalogue.getAreaRoutes({ sources });
+    const mountainArea = mountainAreas.get(sources.find(s => s.attribution.providerId === 'mountain-project')?.area.externalId);
+    result.name = mountainArea?.title || sources[0].area.name || label || 'Area';
+    result.parent = mountainArea?.parent;
+    result.sources = sources.map(s => s.attribution).filter(a => a.url);
+    result.areas = page.childAreas.map(areaRow);
+    result.climbs = page.climbs.flatMap(climbRow);
+    issues.push(...page.issues);
+    if (mountainArea?.skippedUnnamed) issues.push({ sourceLabel: 'Mountain Project', status: 'unnamed' });
+  } else if (name) {
+    const page = await catalogue.searchClimbs(name);
+    result.climbs = page.climbs.flatMap(climbRow);
+    issues.push(...page.issues);
+  } else {
+    const page = await catalogue.searchAreas(area || region);
+    result.areas = page.areas.filter(item => !area || !region ||
+      item.sources.some(s => matches(s.area.ancestors, region))).map(areaRow);
+    issues.push(...page.issues);
+  }
+  const labels = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', 'eight-a': '8a.nu' };
+  if (denied && !issues.some(issue => issue.providerId === 'thecrag' && issue.status === 'failed')) {
+    issues.push({ providerId: 'thecrag', status: 'denied' });
+  }
+  result.issues = issues.map(issue => issue.providerId === 'thecrag' ? {
+    ...issue, sourceLabel: key ? 'theCrag API' : 'theCrag website',
+    status: denied && issue.status === 'failed' ? 'denied' : issue.status,
+  } : { ...issue, sourceLabel: issue.sourceLabel ?? labels[issue.providerId] });
+  if (!key) result.issues.push({ providerId: 'thecrag', sourceLabel: 'theCrag API', status: 'key-required' });
+  const term = normalizeCatalogueName(name || area || region || '');
+  const rank = item => normalizeCatalogueName(item.name || '') === term ? 1 : 0;
+  for (const list of [result.areas, result.climbs]) {
+    list.sort((a, b) => rank(b) - rank(a) || (a.name || '').localeCompare(b.name || ''));
+  }
+  return result;
+}
+
+export function createApp(request = fetch, options = {}) {
+  const ownedStore = options.databaseUrl ? new ShadowStore(options.databaseUrl) : undefined;
+  const store = options.store ?? ownedStore;
+  store?.init().catch(() => store.reportError());
+  const guides = new ShadowGuides(request, store);
+  const server = createServer(async (req, res) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    const [path, query] = req.url.split(/\?(.*)/s);
+    if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+    const asset = assets.get(path);
+    if (asset) return res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' }).end(asset.content);
+    if (path !== '/search' && path !== '/browse') return res.writeHead(404).end();
+
+    res.setHeader('Cache-Control', 'no-store');
+    const key = req.headers['x-thecrag-key'];
+    if (key && !/^[^\s;,\x7f-\xff]{1,512}$/.test(key)) {
+      return res.writeHead(400).end('Invalid theCrag application key format.');
+    }
+    const params = new URLSearchParams(query);
+    const sourceId = params.get('source');
+    if (sourceId !== null && !areaProviders.includes(sourceId)) return res.writeHead(400).end('Unknown source.');
+    const name = params.get('name')?.trim() || '';
+    const area = params.get('area')?.trim() || '';
+    const region = params.get('region')?.trim() || '';
+    const id = params.get('id');
+    if (path === '/browse') {
+      if (!validAreaId(sourceId || 'mountain-project', id) ||
+          areaProviders.some(a => params.has(a) && !validAreaId(a, params.get(a))) ||
+          params.get('label')?.length > 200) return res.writeHead(400).end('Invalid area.');
+    } else if (!(name || area || region) || [name, area, region].some(value =>
+      value.length > 120 || (value && !normalizeCatalogueName(value)))) {
+      return res.writeHead(400).end('Enter a climb, region or area. Use up to 120 characters per field.');
+    }
+    const localOnly = params.get('local') === '1';
+    if (localOnly && !store) return res.writeHead(204).end();
+    const controller = new AbortController();
+    res.on('close', () => controller.abort());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
+    try {
+      const results = await lookup(params, guides, { signal, key, browsing: path === '/browse', localOnly });
+      if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(results));
+    } catch {
+      if (!res.destroyed) res.writeHead(502).end('Provider unavailable. Try again later.');
+    }
+  });
+  if (ownedStore) server.on('close', () => ownedStore.close().catch(() => ownedStore.reportError()));
+  return server;
+}
+
+if (import.meta.main) {
+  const port = Number(process.env.PORT || 3000);
+  const host = process.env.PORT ? '0.0.0.0' : '127.0.0.1';
+  createApp(fetch, { databaseUrl: process.env.DATABASE_URL }).listen(port, host, () => console.log(`Climb Search running at http://${host}:${port}`));
+}

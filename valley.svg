@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 460" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#fbf6e9"/><stop offset="1" stop-color="#ffd7a2"/>
+    </linearGradient>
+    <path id="pine" d="M0 0 -5 16 -2 14 -9 28 -5 26 -13 40 -7 38 -16 54 -10 51 -19 67 -11 64 -23 83 -3 79 -2 95 3 95 3 79 22 83 11 64 18 67 10 51 16 54 7 38 13 40 5 26 9 28 2 14 5 16Z"/>
+    <g id="grove">
+      <use href="#pine" transform="translate(0 30) scale(.73)"/>
+      <use href="#pine" x="24"/>
+      <use href="#pine" transform="translate(47 15) scale(.95)"/>
+      <use href="#pine" transform="translate(74 35) scale(.67)"/>
+      <use href="#pine" transform="translate(95 22) scale(.8)"/>
+    </g>
+    <g id="forest">
+      <use href="#grove"/><use href="#grove" x="109" y="10"/><use href="#grove" x="215" y="-5"/>
+      <path d="M-12 80 100 80 190 90 325 69V300H-12Z"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1440V460H0Z"/>
+  <circle cx="1010" cy="245" r="80" fill="#f69657"/>
+  <path fill="#fff6df" d="M780 211q32-7 60-4 15-15 57-6 22-3 34 6l63 4ZM265 151q58-8 69-6 24-20 76 0l65 6Z"/>
+  <path fill="#e8bd93" d="M0 250 256 200 317 220 386 197 432 242 495 226 575 274 625 264 667 287 754 248 788 256 817 233 878 259 970 226 997 234 1090 163 1162 180 1250 120 1440 193V460H0Z"/>
+  <path fill="#bc9e80" d="M0 120 291 194 355 257 420 237 488 270 533 266 615 320 701 310 785 286 833 302 928 260 954 262 1037 225 1085 229 1148 193 1440 233V460H0Z"/>
+  <path fill="#cc7244" d="M1440 0 1375 8 1353 28 1294 32 1237 56 1205 101 1192 163 1156 198 1128 248 1056 298 1020 359H1440Z"/>
+  <path fill="#f1a365" d="M1375 8 1353 28 1294 32 1237 56 1205 101 1192 163 1156 198 1128 248 1056 298 1020 359 1145 279 1183 207 1215 154 1221 106 1248 72 1226 164 1258 86 1297 46 1251 155 1247 207 1288 103 1308 61Z"/>
+  <path fill="#9d523b" d="M1440 30 1398 75 1363 193 1371 98 1343 149 1312 233 1334 116 1303 158 1274 243 1194 306 1136 366H1440Z"/>
+  <path fill="#747c70" d="M0 25 55 47 103 48 161 79 198 140 234 170 256 220 319 239 354 278 453 320 516 328 660 402H0Z"/>
+  <path fill="#495f56" d="M0 25 55 47 103 48 161 79 198 140 137 86 183 169 99 86 148 188 71 119 123 224 166 245 241 278 265 313 415 386H0Z"/>
+  <g fill="#618074">
+    <path d="M0 237 235 292 387 316 510 365 639 347 743 366 883 318 982 301 1074 259 1101 267 1168 222 1209 208 1220 178 1306 126 1440 117V460H0Z"/>
+    <use href="#forest" transform="translate(860 301) rotate(-19) scale(.32)"/>
+    <use href="#forest" transform="translate(965 269) rotate(-18) scale(.4)"/>
+  </g>
+  <g fill="#315c50">
+    <path d="M0 201 223 303 394 347 491 378 605 383 716 409 869 370 987 363 1095 321 1160 312 1279 260 1440 186V460H0Z"/>
+    <use href="#forest" transform="translate(80 187) rotate(18) scale(.88)"/>
+    <use href="#forest" transform="translate(350 295) rotate(14) scale(.6)"/>
+    <use href="#forest" transform="translate(1010 314) rotate(-20) scale(.5)"/>
+    <use href="#forest" transform="translate(1167 234) rotate(-19) scale(.91)"/>
+  </g>
+  <g fill="#153e35">
+    <use href="#forest" transform="translate(-18 215) rotate(10) scale(1.72)"/>
+    <use href="#forest" transform="translate(482 388) rotate(7) scale(.56)"/>
+    <use href="#forest" transform="translate(836 422) rotate(-11) scale(.54)"/>
+    <use href="#forest" transform="translate(1006 353) rotate(-10) scale(.91)"/>
+    <use href="#forest" transform="translate(1280 242) rotate(-10) scale(1.7)"/>
+    <use href="#pine" transform="translate(78 78) scale(3.6)"/>
+    <use href="#pine" transform="translate(1361 115) scale(3.5)"/>
+  </g>
+</svg>

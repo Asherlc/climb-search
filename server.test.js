@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { createApp } from './server.js';
+
+async function start(t, request) {
+  const server = createApp(request).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  return (path, init) => fetch(`http://127.0.0.1:${server.address().port}${path}`, init);
+}
+
+const name = 'Midnight Lightning';
+const area = { uuid: 'a8bd8153-78c0-4335-9270-bfe08ff6a24e', area_name: 'Big Columbia Boulder', metadata: {}, totalClimbs: 1 };
+const climb = {
+  uuid: 'd0841002-ccb6-4458-981a-66997006435f', name, parent: area,
+  type: { bouldering: true }, grades: { vscale: 'V8' }, metadata: {},
+  pathTokens: ['California', 'Yosemite National Park', area.area_name],
+};
+const hit = { _source: {
+  id: 'routes.123', type: 'Route', title: name, url: 'https://www.mountainproject.com/route/123',
+  breadcrumbs: 'Maryland > Ilchester', tags: ['Sport'], difficulty: { string: '5.10+' },
+} };
+
+async function fixture(url, init) {
+  switch (new URL(url).hostname) {
+    case 'www.mountainproject.com':
+      return Response.json({ total: { value: 1, relation: 'eq' }, hits: [hit] });
+    case 'typesense-01.openbeta.io':
+      return Response.json({ found: 1, page: 1, search_cutoff: false,
+        hits: [{ document: { climbUUID: climb.uuid, climbName: name } }] });
+    case 'api.openbeta.io':
+      return Response.json({ data: JSON.parse(init.body).variables.uuid === climb.uuid ? { climb } : { area } });
+    case 'kaya-beta.kayaclimb.com':
+      return Response.json({ data: { webSearchForClimb: [], webSearchForLocation: [] } });
+    case 'vlcapi.vertical-life.info':
+      return Response.json({ items: [] });
+    case 'www.thecrag.com':
+      return Response.json({ data: [] });
+    default: throw new Error('Unexpected provider');
+  }
+}
+
+test('unrelated climbs with the same name keep their own locations, grades and links', async t => {
+  const get = await start(t, fixture);
+  const { climbs } = await (await get('/search?name=Midnight+Lightning')).json();
+  assert.equal(climbs.length, 2);
+  const [mp, ob] = climbs.map(c => c.sources[0]);
+  assert.equal(ob.sourceLabel, 'OpenBeta');
+  assert.equal(ob.url, 'https://openbeta.io/climb/' + climb.uuid);
+  assert.equal(ob.grade, 'V8');
+  assert.deepEqual(ob.areas, climb.pathTokens);
+  assert.equal(ob.confidence, 'possible');
+  assert.equal(mp.url, hit._source.url);
+  assert.equal(mp.grade, '5.10+');
+  assert.deepEqual(mp.areas, ['Maryland', 'Ilchester']);
+});
+
+test('region and local area narrow the unified list, ignoring case and punctuation', async t => {
+  const get = await start(t, fixture);
+  const ids = async filters => {
+    const data = await (await get('/search?name=Midnight+Lightning&' + filters)).json();
+    return data.climbs.flatMap(c => c.sources.map(s => s.providerId));
+  };
+  assert.deepEqual(await ids('region=YOSEMITE-national'), ['openbeta']);
+  assert.deepEqual(await ids('region=Maryland&area=Ilchester'), ['mountain-project']);
+  assert.deepEqual(await ids('region=California&area=Ilchester'), []);
+  assert.deepEqual(await ids('region=Lightning'), []);
+  assert.deepEqual(await ids('area=BIG-columbia'), ['openbeta']);
+});
+
+test('cross-provider area discovery and drill-down keep both native IDs', async t => {
+  const wall = { id: '1720', name: 'Example Wall', slug: 'wall', location_type: { id: '2', name: 'Destination' },
+    parent_location: { id: '1', name: 'California' } };
+  const get = await start(t, async (url, init) => {
+    if (url.includes('api.openbeta.io')) return new Response(null, { status: 503 });
+    if (url.includes('kayaclimb')) {
+      const { variables } = JSON.parse(init.body);
+      if (variables.name) return Response.json({ data: { webSearchForLocation: [wall] } });
+      assert.equal(variables.location_id, wall.id);
+      return Response.json({ data: {
+        webLocationsForLocation: [{ ...wall, id: '1721', slug: 'child', name: 'Sector A', parent_location: wall }],
+        webClimbsForLocation: [{
+          id: '23', name: 'Test Boulder', slug: 'test-23', climb_type: { name: 'Boulder' },
+          grade: { name: 'V3' }, destination: wall, area: null, subarea: null,
+          gym: null, board: null, angle: null,
+        }],
+      } });
+    }
+    if (url.includes('mountainproject.com/api/v2/areas/456')) return Response.json({
+      id: 456, title: wall.name, is_leaf: false, sections: [], access_notes: [], route_type_counts: { total: 1 },
+      breadcrumbs: 'California', children: [{ type: 'Area', title: 'Sector A', id: 457, child_areas_count: 0 }],
+    });
+    if (url.includes('mountainproject.com')) return Response.json({ total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.456', type: 'Area', title: wall.name, breadcrumbs: 'California',
+      url: 'https://www.mountainproject.com/area/456/example-wall',
+    } }] });
+    return fixture(url, init);
+  });
+  const data = await (await get('/search?region=California&area=Example+Wall')).json();
+  assert.equal(data.areas.length, 1);
+  assert.deepEqual(data.areas[0].sources.map(s => s.externalId), ['456', '1720']);
+  assert.ok(data.issues.some(i => i.providerId === 'openbeta' && i.status === 'failed'));
+  const empty = await (await get('/search?region=Oregon&area=Example+Wall')).json();
+  assert.deepEqual(empty.areas, []);
+  for (const url of ['/browse?id=456', '/browse?id=456&label=Example+Wall', '/browse?id=456&kaya=1720&label=Example+Wall']) {
+    const page = await (await get(url)).json();
+    assert.deepEqual(page.sources.map(s => s.externalId), ['456', '1720']);
+    assert.equal(page.areas.length, 1);
+    assert.deepEqual(page.areas[0].sources.map(s => s.externalId), ['457', '1721']);
+    assert.equal(page.climbs[0].sources[0].url, 'https://kaya-app.kayaclimb.com/climb/test-23');
+  }
+});
+
+test('directory links drill from a state to a climb with one detail fetch per level', async t => {
+  const request = t.mock.fn(async url => {
+    const id = Number(new URL(url).pathname.split('/').at(-1));
+    const state = id === 105708959;
+    return Response.json({
+      id, title: state ? 'California' : 'Example Wall', is_leaf: !state,
+      parent: state ? { id: 0, name: '' } : { id: 105708959, name: 'California' },
+      sections: [], access_notes: [], route_type_counts: { total: 1 }, child_areas_count: state ? 1 : 0,
+      children: state ? [{ type: 'Area', id: 457, title: 'Example Wall' }] :
+        [{ type: 'Route', id: 123, title: 'Test Route', difficulty: '5.9', route_types: ['Sport'] }],
+    });
+  });
+  const get = await start(t, (url, init) => url.includes('mountainproject.com/api/v2/areas/')
+    ? request(url) : fixture(url, init));
+  const directory = await (await get('/directory.json')).json();
+  assert.equal(Object.keys(directory['United States']).length, 50);
+  assert.ok(directory['North America'].Canada);
+  const state = await (await get('/browse?id=' + directory['United States'].California)).json();
+  assert.equal(state.parent, null);
+  assert.equal(state.areas[0].name, 'Example Wall');
+  const wall = await (await get('/browse?id=' + state.areas[0].sources[0].externalId)).json();
+  assert.equal(wall.parent.name, 'California');
+  assert.equal(wall.climbs[0].name, 'Test Route');
+  assert.equal(wall.climbs[0].sources[0].url, 'https://www.mountainproject.com/route/123');
+  assert.equal(wall.climbs[0].sources[0].grade, '5.9');
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test('an unnamed Mountain Project child does not block the rest of Berkeley', async t => {
+  const get = await start(t, async () => Response.json({
+    id: 105733965, title: 'Berkeley', is_leaf: false,
+    sections: [], access_notes: [], route_type_counts: { total: 1 },
+    children: [{ type: 'Area', id: 105733893, title: 'Cragmont Park' },
+      { type: 'Area', id: 203199258, title: ' ' }],
+  }));
+  const response = await get('/browse?id=105733965');
+  assert.equal(response.status, 200);
+  const area = await response.json();
+  assert.deepEqual(area.areas.map(a => a.name), ['Cragmont Park']);
+  assert.ok(area.issues.some(i => i.status === 'unnamed'));
+});
+
+test('directory errors are distinct from empty areas', async t => {
+  const get = await start(t, async () => new Response(null, { status: 503 }));
+  const page = await (await get('/browse?id=123')).json();
+  assert.ok(page.issues.some(i => i.status === 'failed'));
+  assert.equal((await get('/browse?id=..')).status, 400);
+});
+
+test('an unavailable source leaves working sources intact', async t => {
+  const get = await start(t, (url, init) => {
+    if (url.startsWith('https://api.openbeta.io')) throw new Error('private transport error');
+    return fixture(url, init);
+  });
+  const data = await (await get('/search?name=Midnight+Lightning')).json();
+  assert.equal(data.climbs.length, 1);
+  assert.ok(data.issues.some(i => i.providerId === 'openbeta' && i.status === 'failed'));
+  assert.ok(!JSON.stringify(data).includes('private transport error'));
+});
+
+test('a partial empty result remains distinct from a complete empty result', async t => {
+  const get = await start(t, () => Response.json({
+    total: { value: 0, relation: 'eq' }, hits: [], found: 0, page: 1, search_cutoff: true,
+  }));
+  const data = await (await get('/search?name=Unknown')).json();
+  assert.deepEqual(data.climbs, []);
+  assert.ok(data.issues.some(i => i.providerId === 'openbeta' && i.status === 'incomplete'));
+  assert.ok(!data.issues.some(i => i.providerId === 'mountain-project'));
+});
+
+test('all public providers participate and keyed requests are opt-in', async t => {
+  const request = t.mock.fn(fixture);
+  const get = await start(t, request);
+  const results = await (await get('/search?name=Midnight+Lightning')).json();
+  const hosts = new Set(request.mock.calls.map(call => new URL(call.arguments[0]).hostname));
+  for (const host of ['www.mountainproject.com', 'typesense-01.openbeta.io', 'kaya-beta.kayaclimb.com',
+    'vlcapi.vertical-life.info', 'www.thecrag.com']) assert.ok(hosts.has(host));
+  assert.ok(results.issues.some(i => i.providerId === 'thecrag' && i.status === 'key-required'));
+  assert.ok(request.mock.calls.every(({ arguments: [url] }) => !url.includes('/api/facet/')));
+  const areas = await (await get('/search?region=Yosemite')).json();
+  assert.ok(areas.issues.some(i => i.providerId === 'eight-a' && i.status === 'unsupported'));
+});
+
+test('theCrag application key stays on API calls and never reaches web or other sources', async t => {
+  const request = t.mock.fn(async (url, init) => {
+    if (url.includes('/api/lookup/')) return new Response(null, { status: 403 });
+    if (url.includes('/api/facet/')) return Response.json({ data: [{ id: 42, type: 'route', name }] });
+    if (url.includes('/api/node/id/42')) {
+      return Response.json({ data: { id: 42, type: 'route', name, grade: 'V8', ancestors: [] } });
+    }
+    return fixture(url, init);
+  });
+  const get = await start(t, request);
+  const response = await get('/search?name=Midnight+Lightning', { headers: { 'X-TheCrag-Key': 'test-secret' } });
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const results = await response.json();
+  assert.ok(!request.mock.calls.some(({ arguments: [url] }) => url.includes('/api/lookup/')));
+  assert.equal(results.climbs.flatMap(c => c.sources).find(s => s.providerId === 'thecrag').url, 'https://www.thecrag.com/route/42');
+  assert.ok(!JSON.stringify(results).includes('test-secret'));
+  for (const { arguments: [url, init] } of request.mock.calls) {
+    assert.ok(!url.includes('test-secret'));
+    const keyed = url.startsWith('https://www.thecrag.com/api/') && !url.includes('/api/lookup/');
+    assert.equal(new Headers(init.headers).get('X-CData-Key'), keyed ? 'key=test-secret;' : null);
+    if (keyed) assert.equal(init.redirect, 'error');
+  }
+  const next = await (await get('/search?region=Yosemite')).json();
+  assert.equal(next.issues.find(r => r.status === 'key-required').providerId, 'thecrag');
+  assert.equal(next.issues.find(r => r.providerId === 'thecrag' && r.status === 'denied').sourceLabel, 'theCrag website');
+});
+
+test('invalid queries never contact providers and local files are not served', async t => {
+  const request = t.mock.fn();
+  const get = await start(t, request);
+  for (const query of ['name=+', 'name=***', 'name=' + 'a'.repeat(121), 'name=Test&area=---',
+    'region=+++', 'name=Test&region=---', 'region=' + 'x'.repeat(121)]) {
+    assert.equal((await get('/search?' + query)).status, 400);
+  }
+  assert.equal((await get('/server.js')).status, 404);
+  assert.equal((await get('/session', { method: 'POST' })).status, 405);
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('one climb groups the linked OpenBeta and Mountain Project records and keeps both grades', async t => {
+  const get = await start(t, (url, init) => {
+    if (url.includes('api.openbeta.io') && JSON.parse(init.body).variables.uuid === climb.uuid) {
+      return Response.json({ data: { climb: { ...climb, metadata: { mp_id: '123' } } } });
+    }
+    if (url.includes('mountainproject.com')) return Response.json({
+      total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+        ...hit._source, breadcrumbs: 'California > Yosemite National Park > Big Columbia Boulder',
+        tags: ['Boulder'], difficulty: {string: 'V8+'},
+      } }],
+    });
+    return fixture(url, init);
+  });
+  const data = await (await get('/search?name=Midnight+Lightning&region=California')).json();
+  assert.equal(data.climbs.length, 1);
+  assert.deepEqual(data.climbs[0].sources.map(s => s.grade).sort(), ['V8', 'V8+']);
+});
+
+test('browse includes nearby namesakes, leaves distant ones separate and preserves catalogue groups', async t => {
+  const wall = { id: '1720', name: 'Berkeley', slug: 'berkeley', latitude: 37.89215, longitude: -122.27301,
+    location_type: { id: '2', name: 'Destination' }, parent_location: { id: '1', name: 'United States' } };
+  const get = await start(t, async (url, init) => {
+    if (url.includes('kayaclimb')) {
+      const { variables } = JSON.parse(init.body);
+      if (variables.name) return Response.json({ data: { webSearchForLocation: [
+        wall, { ...wall, id: '1722', slug: 'far', latitude: 40 },
+      ] } });
+      if (variables.location_id !== '1720') return new Response(null, { status: 400 });
+      return Response.json({ data: {
+        webLocationsForLocation: [{ ...wall, id: '30', name: 'Rock', slug: 'rock', parent_location: wall }],
+        webClimbsForLocation: [],
+      } });
+    }
+    if (url.includes('mountainproject.com/api/v2/areas/456')) return Response.json({
+      id: 456, title: wall.name, is_leaf: false, sections: [], access_notes: [], route_type_counts: { total: 0 },
+      breadcrumbs: 'California', children: [{ type: 'Area', title: 'Rock', id: 457 }],
+    });
+    if (url.includes('mountainproject.com')) return Response.json({ total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.456', type: 'Area', title: wall.name, breadcrumbs: 'California', location: [-122.27239, 37.89017],
+      url: 'https://www.mountainproject.com/area/456/berkeley',
+    } }] });
+    return fixture(url, init);
+  });
+  const data = await (await get('/browse?id=456&label=Berkeley')).json();
+  assert.deepEqual(data.nearby, ['KAYA']);
+  assert.deepEqual(data.areas.map(a => a.sources.map(s => s.externalId)), [['457', '30']]);
+  assert.deepEqual(data.otherAreas.map(a => a.sources[0].externalId), ['1722']);
+});
