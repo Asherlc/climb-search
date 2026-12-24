@@ -168,12 +168,10 @@ async function openDetail(source, kind) {
 
 function areaLink({ name, id, sources = [] }) {
   const [first, ...others] = sources;
+  if (!first) return link(name, '/?' + new URLSearchParams(id ? { browse: id, source: 'mountain-project', label: name } : { region: name }));
+  const params = new URLSearchParams({ browse: first.externalId, source: first.providerId, label: name });
   const mountainProject = sources.find(source => source.providerId === 'mountain-project');
-  const params = new URLSearchParams({ browse: first?.externalId || id, label: name });
-  if (mountainProject?.childAreasCount !== undefined) {
-    params.set('mp-child-count', String(mountainProject.childAreasCount));
-  }
-  if (first && first.providerId !== 'mountain-project') params.set('source', first.providerId);
+  if (mountainProject?.childAreasCount !== undefined) params.set('mp-child-count', String(mountainProject.childAreasCount));
   for (const s of others) params.set(s.providerId, s.externalId);
   return link(name, '/?' + params);
 }
@@ -276,7 +274,7 @@ async function showDirectory() {
   for (const [region, places] of Object.entries(data)) {
     const section = element('section');
     const grid = element('div', '', 'places');
-    grid.append(...Object.entries(places).map(([name, id]) => areaLink({ name, id })));
+    grid.append(...places.map(name => link(name, '/?' + new URLSearchParams({ region: name }))));
     section.append(element('h3', region), grid);
     groups.push(section);
     directory.append(section);
