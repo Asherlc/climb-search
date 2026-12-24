@@ -13,12 +13,15 @@ export function validAreaId(provider, id) {
     : /^[1-9]\d{0,14}$/.test(id));
 }
 
-async function until(signal, action) {
+async function until(signal, action, deferAbort = false) {
   signal.throwIfAborted();
   let listener;
   try {
     const aborted = new Promise((_, reject) => {
-      listener = addAbortListener(signal, () => reject(signal.reason));
+      listener = addAbortListener(signal, () => {
+        if (deferAbort) setImmediate(() => reject(signal.reason));
+        else reject(signal.reason);
+      });
     });
     return await Promise.race([action(), aborted]);
   } finally {
@@ -134,7 +137,8 @@ export class ShadowGuides {
     const transport = (url, init) => this.request(url, { ...init, signal });
     const { adapter, metadata, paths } = createNativeAdapter(provider, transport, key);
     try {
-      const result = await until(signal, () => adapter[operation](...args));
+      // Give KAYA one event-loop turn to surface completed pages after cancellation.
+      const result = await until(signal, () => adapter[operation](...args), provider === 'kaya' && operation === 'getAreaRoutes');
       if (operation === 'search' && paths.size) {
         for (const candidate of result.candidates) {
           const names = paths.get(candidate.url);
