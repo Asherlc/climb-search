@@ -29,7 +29,7 @@ The browser requests a provider-free preview in parallel and replaces it when th
 
 ### Warm popular areas
 
-Set `POPULAR_AREA_IDS` to up to 50 comma-separated area IDs or `provider:id` pairs, then run `npm run warm`. Bare IDs are Mountain Project IDs. Supported prefixes are `mountain-project`, `openbeta`, `kaya` and `thecrag`. The command requires `DATABASE_URL`, refreshes each listed area once using its anonymous guide, and waits for database writes. It reports incomplete listings and exits with an error if a lookup or write fails. It requests only the configured listings, including their direct children.
+Set `POPULAR_AREA_IDS` to up to 50 comma-separated area IDs or `provider:id` pairs, then run `npm run warm`. Bare IDs are Mountain Project IDs. Supported prefixes are `mountain-project`, `openbeta`, `kaya`, `eight-a`, and `thecrag`. 8a.nu IDs use the library's `area:<id>:<country-slug>:<area-slug>` or `crag:<id>:<category>:<country-slug>:<crag-slug>` format. The command requires `DATABASE_URL`, refreshes each listed area once using its anonymous guide, and waits for database writes. It reports incomplete listings and exits with an error if a lookup or write fails. It requests only the configured listings, including their direct children.
 
 ### Verify with PostgreSQL
 
@@ -49,7 +49,7 @@ Connect the repository to a new [Render Web Service](https://render.com/docs/web
 
 ## Interpreting results
 
-- Region and local area filters match labels anywhere in the location path. Both must match when supplied. Missing location labels can hide results. Climb Search uses 8a.nu for climb searches only.
+- Region and local area filters match labels anywhere in the location path. Both must match when supplied. Missing location labels can hide results. 8a.nu supports climb search and area browsing.
 - The homepage starts with a [Mountain Project](https://www.mountainproject.com/route-guide) snapshot in `directory.json`. Selecting a region asks the shared catalogue for matching areas, then loads their direct subareas and climbs together. Links carry each source's native ID. The server normalizes Mountain Project's empty parent and skips unnamed areas before passing the response to the adapter.
 - A browse view also includes a single unambiguous same-name listing from another guide within 1 km of the selected pin. These nearby guides are labeled. The catalogue decides whether to group each child or climb. Conflicting records stay separate and each source retains its grade and link.
 - KAYA loads climbs and subareas in pages of 25. If a lookup fails, results from other guides remain available.

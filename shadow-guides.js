@@ -5,12 +5,19 @@ import { KayaCatalogueAdapter } from '@dofek/climbing-catalogue/kaya';
 import { VerticalLifeCatalogueAdapter } from '@dofek/climbing-catalogue/vertical-life';
 import { TheCragCatalogueAdapter, TheCragApiCatalogueAdapter } from '@dofek/climbing-catalogue/thecrag';
 
-export const areaProviders = ['mountain-project', 'openbeta', 'kaya', 'thecrag'];
+export const areaProviders = ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag'];
 
 export function validAreaId(provider, id) {
-  return typeof id === 'string' && (provider === 'openbeta'
+  if (typeof id !== 'string') return false;
+  if (provider === 'eight-a') {
+    const area = /^area:([1-9]\d*):[\p{L}\p{N}_+-]+:[\p{L}\p{N}_+-]+(?:\/[\p{L}\p{N}_+-]+)*$/u.exec(id);
+    const crag = /^crag:([1-9]\d*):[01]:[\p{L}\p{N}_+-]+:[\p{L}\p{N}_+-]+$/u.exec(id);
+    const match = area ?? crag;
+    return Boolean(match && Number.isSafeInteger(Number(match[1])));
+  }
+  return provider === 'openbeta'
     ? /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)
-    : /^[1-9]\d{0,14}$/.test(id));
+    : /^[1-9]\d{0,14}$/.test(id);
 }
 
 async function until(signal, action, deferAbort = false) {
@@ -188,7 +195,7 @@ export class ShadowGuides {
         }
       }
 
-      const call = async (operation, args) => {
+      const call = async (operation, args, bypassCache = keyed) => {
         const start = performance.now();
         const listing = operation === 'getAreaRoutes';
         const kind = operation === 'searchAreas' ? 'area' : 'climb';
@@ -201,7 +208,7 @@ export class ShadowGuides {
         } : { [field]: [], complete: false };
 
         try {
-          if (!store || keyed) {
+          if (!store || bypassCache) {
             if (localOnly) {
               status = 'miss';
               return empty;
@@ -271,7 +278,9 @@ export class ShadowGuides {
       if (areaProviders.includes(provider)) {
         adapter.searchAreas = (...args) => call('searchAreas', args);
         adapter.getAreaRoutes = (id, options) => {
-          if (keyed) return call('getAreaRoutes', [id, options]);
+          // A link's count can change completeness only for the current live request.
+          const hinted = provider === 'mountain-project' && options?.expectedChildAreasCount !== undefined;
+          if (keyed || (hinted && !localOnly)) return call('getAreaRoutes', [id, options], true);
           if (!listingRequests.has(id)) listingRequests.set(id, call('getAreaRoutes', [id, options]));
           return listingRequests.get(id);
         };

@@ -23,7 +23,11 @@ function link(label, href) {
 
 function areaLink({ name, id, sources = [] }) {
   const [first, ...others] = sources;
+  const mountainProject = sources.find(source => source.providerId === 'mountain-project');
   const params = new URLSearchParams({ browse: first?.externalId || id, label: name });
+  if (mountainProject?.childAreasCount !== undefined) {
+    params.set('mp-child-count', String(mountainProject.childAreasCount));
+  }
   if (first && first.providerId !== 'mountain-project') params.set('source', first.providerId);
   for (const s of others) params.set(s.providerId, s.externalId);
   return link(name, '/?' + params);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { createApp } from './server.js';
+import { validAreaId } from './shadow-guides.js';
 
 async function start(t, request) {
   const server = createApp(request).listen(0, '127.0.0.1');
@@ -140,6 +141,89 @@ test('directory links drill from a state to a climb with one detail fetch per le
   assert.equal(request.mock.callCount(), 2);
 });
 
+test('Mountain Project child counts, including zero, survive browse selection and expose conflicts', async t => {
+  const get = await start(t, async (url, init) => {
+    const page = new URL(url);
+    if (page.hostname !== 'www.mountainproject.com') return fixture(url, init);
+    const id = page.pathname.split('/').at(-1);
+    if (id === '456') return Response.json({
+      id: 456, title: 'Parent', is_leaf: false, sections: [], access_notes: [],
+      route_type_counts: { total: 0 }, child_areas_count: 1,
+      children: [{ type: 'Area', id: 457, title: 'Zero Child', child_areas_count: 0 }],
+    });
+    if (id === '457') return Response.json({
+      id: 457, title: 'Zero Child', is_leaf: false, sections: [], access_notes: [],
+      route_type_counts: { total: 0 }, children: [],
+    });
+    return Response.json({ total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.457', type: 'Area', title: 'Zero Child', breadcrumbs: 'Parent',
+      url: 'https://www.mountainproject.com/area/457/zero-child',
+    } }] });
+  });
+  const childWarning = page => page.issues.some(issue => issue.providerId === 'mountain-project' &&
+    issue.status === 'incomplete' && issue.message.includes('child-area list'));
+  const parent = await (await get('/browse?id=456')).json();
+  const { externalId, childAreasCount } = parent.areas[0].sources[0];
+  assert.equal(childAreasCount, 0);
+  const childUrl = '/browse?id=' + externalId + '&label=Zero+Child';
+  assert.ok(childWarning(await (await get(childUrl)).json()));
+  for (const url of [childUrl, childUrl + '&kaya=2', '/browse?id=2&source=kaya&mountain-project=457&label=Zero+Child']) {
+    const child = await (await get(url + '&mp-child-count=' + childAreasCount)).json();
+    assert.ok(child.sources.some(source => source.url === 'https://www.mountainproject.com/area/457/zero-child'));
+    assert.ok(child.providerStatuses.some(s => s.providerId === 'mountain-project' &&
+      s.operation === 'getAreaRoutes' && s.status === 'incomplete'));
+    assert.equal(childWarning(child), false);
+  }
+  assert.equal(childWarning(parent), false);
+  assert.ok(childWarning(await (await get('/browse?id=456&mp-child-count=0')).json()));
+  for (const suffix of ['&mp-child-count=-1', '&mp-child-count=1.5', '&mp-child-count=9007199254740992']) {
+    assert.equal((await get('/browse?id=457' + suffix)).status, 400);
+  }
+  assert.equal((await get('/browse?id=2&source=kaya&mp-child-count=0')).status, 400);
+});
+
+test('8a.nu accepts native Unicode area and crag IDs and rejects malformed or unsafe IDs', () => {
+  assert.equal(validAreaId('eight-a', 'area:12:España:Val+le/Crag_北'), true);
+  assert.equal(validAreaId('eight-a', 'crag:13:1:Österreich:Kletter+Wand'), true);
+  for (const id of ['area:0:us:area', 'area:9007199254740992:us:area', 'area:12:us:a//b',
+    'area:12:us:bad slug', 'crag:1:2:us:wall', 'crag:1:0:us:wall/sector']) {
+    assert.equal(validAreaId('eight-a', id), false, id);
+  }
+});
+
+test('8a.nu area search drills into an area and its crag with native IDs', async t => {
+  const valley = { areaName: 'Valle', areaSlug: 'Valle/Crag_北', countrySlug: 'España', countryName: 'España' };
+  const crag = { ...valley, cragSlug: 'Roca+Alta', cragName: 'Roca Alta', category: 1 };
+  const get = await start(t, async (url, init) => {
+    const page = new URL(url);
+    if (page.hostname !== 'vlcapi.vertical-life.info') return fixture(url, init);
+    const pathname = decodeURIComponent(page.pathname);
+    if (page.searchParams.get('entityTypes[]') === '3') return Response.json({ items: [{
+      ...crag, type: 3, cragId: 13, sectorId: 14, sectorName: 'Norte', sectorSlug: 'norte',
+      zlaggableId: 15, zlaggableName: 'Luna', zlaggableSlug: 'luna', difficulty: '7A',
+    }] });
+    if (pathname.endsWith('/search')) return Response.json({
+      items: [{ type: 0, areaId: 12, ...valley }], totalAreas: 1, totalCrags: 0,
+    });
+    if (pathname === '/collection/v1/web/areas/España/Valle/Crag_北') return Response.json({ area: { ...valley, unifiedId: 12 } });
+    if (pathname.endsWith('/crags')) return Response.json({ items: [{ ...crag, unifiedId: 13 }], pagination: { hasNext: false } });
+    if (pathname === '/outdoor/v1/web/crags/bouldering/España/Roca+Alta') return Response.json({ crag: {
+      ...crag, unifiedId: 13, location: null, topFlags: [],
+    } });
+    throw new Error('Unexpected 8a.nu path ' + pathname);
+  });
+  const browse = async ({ name, sources: [source] }) => (await get('/browse?' + new URLSearchParams({
+    id: source.externalId, source: source.providerId, label: name,
+  }))).json();
+  const found = await (await get('/search?area=Valle')).json();
+  assert.equal(found.areas[0].sources[0].externalId, 'area:12:España:Valle/Crag_北');
+  const page = await browse(found.areas[0]);
+  assert.equal(page.areas[0].sources[0].externalId, 'crag:13:1:España:Roca+Alta');
+  const listing = await browse(page.areas[0]);
+  assert.equal(listing.climbs[0].name, 'Luna');
+  assert.equal(listing.climbs[0].sources[0].providerId, 'eight-a');
+});
+
 test('an unnamed Mountain Project child does not block the rest of Berkeley', async t => {
   const get = await start(t, async () => Response.json({
     id: 105733965, title: 'Berkeley', is_leaf: false,
@@ -192,7 +276,7 @@ test('all public providers participate and keyed requests are opt-in', async t =
   assert.ok(results.issues.some(i => i.providerId === 'thecrag' && i.status === 'key-required'));
   assert.ok(request.mock.calls.every(({ arguments: [url] }) => !url.includes('/api/facet/')));
   const areas = await (await get('/search?region=Yosemite')).json();
-  assert.ok(areas.issues.some(i => i.providerId === 'eight-a' && i.status === 'unsupported'));
+  assert.ok(!areas.issues.some(i => i.providerId === 'eight-a' && i.status === 'unsupported'));
 });
 
 test('theCrag application key stays on API calls and never reaches web or other sources', async t => {
