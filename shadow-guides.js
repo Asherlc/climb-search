@@ -232,12 +232,8 @@ export class ShadowGuides {
             let loadArgs = args;
             if (listing && provider === 'mountain-project') {
               const trusted = await database(() => store.area(provider, term));
-              const options = { ...args[1] };
-              delete options.expectedChildAreasCount;
-              if (trusted?.childAreasCount !== undefined && trusted.childAreasCount !== null) {
-                options.expectedChildAreasCount = trusted.childAreasCount;
-              }
-              loadArgs = [args[0], options];
+              // Only counts recorded from the provider can affect a shared listing.
+              loadArgs = [term, { ...args[1], expectedChildAreasCount: trusted?.childAreasCount ?? undefined }];
             }
             const value = await this.native(adapterId, operation, loadArgs, AbortSignal.timeout(browsing ? 5000 : 12000));
             await database(() => listing
@@ -289,17 +285,18 @@ export class ShadowGuides {
       const adapter = { providerId: provider, adapterId: adapterId === provider ? undefined : adapterId, search: (...args) => call('search', args) };
       if (areaProviders.includes(provider)) {
         adapter.searchAreas = (...args) => call('searchAreas', args);
-        adapter.getAreaRoutes = (id, options) => {
-          const pending = privateRequest
-            ? call('getAreaRoutes', [id, options])
-            : (listingRequests.get(id) ?? listingRequests.set(id, call('getAreaRoutes', [id, options])).get(id));
-          return pending.then(result => {
-            const expected = options?.expectedChildAreasCount;
-            const children = result.childAreas;
-            if (provider !== 'mountain-project' || expected === undefined || !children?.complete ||
-                expected === children.areas.length) return result;
+        adapter.getAreaRoutes = async (id, options) => {
+          if (privateRequest) return call('getAreaRoutes', [id, options]);
+          if (!listingRequests.has(id)) listingRequests.set(id, call('getAreaRoutes', [id, options]));
+          const result = await listingRequests.get(id);
+          const expected = options?.expectedChildAreasCount;
+          const children = result.childAreas;
+          // A conflicting link only downgrades coverage for this caller.
+          if (provider === 'mountain-project' && expected !== undefined && children?.complete &&
+              expected !== children.areas.length) {
             return { ...result, childAreas: { ...children, complete: false } };
-          });
+          }
+          return result;
         };
       }
       return [adapter];
