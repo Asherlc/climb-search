@@ -16,11 +16,13 @@ const assets = new Map([
 function areaRow({ area, sources }) {
   return {
     name: area.name, ancestors: area.ancestors,
-    sources: sources.map(source => source.attribution),
+    sources: sources.map(({ attribution, area }) =>
+      attribution.providerId === 'mountain-project' && area.childAreasCount !== undefined
+        ? { ...attribution, childAreasCount: area.childAreasCount } : attribution),
   };
 }
 
-async function lookup(params, guides, { signal, key, browsing, localOnly }) {
+async function lookup(params, guides, { signal, key, browsing, localOnly, childAreasCount }) {
   const name = params.get('name')?.trim();
   const region = params.get('region')?.trim();
   const area = params.get('area')?.trim();
@@ -73,11 +75,13 @@ async function lookup(params, guides, { signal, key, browsing, localOnly }) {
       const externalId = selectedId(providerId);
       if (!externalId) return [];
       const attribution = { providerId, externalId };
+      const area = { externalId };
       if (providerId === 'mountain-project') {
+        if (childAreasCount !== undefined) area.childAreasCount = childAreasCount;
         attribution.sourceLabel = 'Mountain Project';
         attribution.url = 'https://www.mountainproject.com/area/' + externalId;
       }
-      return [{ area: { externalId }, attribution }];
+      return [{ area, attribution }];
     });
     // Older bookmarks only carry the Mountain Project ID. Reuse the response
     // when the catalogue loads the combined listing.
@@ -92,7 +96,13 @@ async function lookup(params, guides, { signal, key, browsing, localOnly }) {
       const sameId = (a, b) => a.attribution.providerId === b.attribution.providerId && a.area.externalId === b.area.externalId;
       const groups = found.areas.filter(item => item.sources.some(s => selected.some(a => sameId(s, a))));
       sources = groups.flatMap(item => item.sources);
-      sources.push(...selected.filter(a => !sources.some(s => sameId(s, a))));
+      for (const chosen of selected) {
+        const rediscovered = sources.find(s => sameId(s, chosen));
+        if (!rediscovered) sources.push(chosen);
+        else if (chosen.area.childAreasCount !== undefined) {
+          rediscovered.area = { ...rediscovered.area, childAreasCount: chosen.area.childAreasCount };
+        }
+      }
       // A regional view can cover nearby pins while the catalogue continues
       // to decide which individual children and climbs share an identity.
       const anchor = sources.find(s => s.attribution.providerId === sourceId && s.area.externalId === id);
@@ -165,14 +175,19 @@ export function createApp(request = fetch, options = {}) {
       return res.writeHead(400).end('Invalid theCrag application key format.');
     }
     const params = new URLSearchParams(query);
-    const sourceId = params.get('source');
-    if (sourceId !== null && !areaProviders.includes(sourceId)) return res.writeHead(400).end('Unknown source.');
+    const sourceId = params.get('source') ?? 'mountain-project';
+    const rawChildAreasCount = params.get('mp-child-count');
+    const childAreasCount = rawChildAreasCount === null ? undefined : Number(rawChildAreasCount);
+    if (!areaProviders.includes(sourceId)) return res.writeHead(400).end('Unknown source.');
     const name = params.get('name')?.trim() || '';
     const area = params.get('area')?.trim() || '';
     const region = params.get('region')?.trim() || '';
     const id = params.get('id');
     if (path === '/browse') {
-      if (!validAreaId(sourceId || 'mountain-project', id) ||
+      const hasProject = sourceId === 'mountain-project' || params.has('mountain-project');
+      if (!validAreaId(sourceId, id) ||
+          (rawChildAreasCount !== null && (!hasProject ||
+            !/^\d+$/.test(rawChildAreasCount) || !Number.isSafeInteger(childAreasCount))) ||
           areaProviders.some(a => params.has(a) && !validAreaId(a, params.get(a))) ||
           params.get('label')?.length > 200) return res.writeHead(400).end('Invalid area.');
     } else if (!(name || area || region) || [name, area, region].some(value =>
@@ -185,7 +200,7 @@ export function createApp(request = fetch, options = {}) {
     res.on('close', () => controller.abort());
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
     try {
-      const results = await lookup(params, guides, { signal, key, browsing: path === '/browse', localOnly });
+      const results = await lookup(params, guides, { signal, key, browsing: path === '/browse', localOnly, childAreasCount });
       if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(results));
     } catch {
       if (!res.destroyed) res.writeHead(502).end('Provider unavailable. Try again later.');
