@@ -144,6 +144,27 @@ test('directory links drill from a state to a climb with one detail fetch per le
   assert.equal(request.mock.callCount(), 2);
 });
 
+test('a directory name finds another guide’s area when Mountain Project fails, then browses it', async t => {
+  const wall = { uuid: 'b9ce9264-89d1-4f9e-8a1b-0c1d2e3f4a5b', area_name: 'Example Wall', metadata: { leaf: true }, totalClimbs: 1 };
+  const georgia = { uuid: area.uuid, area_name: 'Georgia', metadata: { leaf: false }, pathTokens: ['USA', 'Georgia'],
+    ancestors: [], totalClimbs: 1, children: [wall], climbs: [] };
+  const get = await start(t, (url, init) => {
+    const host = new URL(url).hostname;
+    if (host === 'www.mountainproject.com') return new Response(null, { status: 503 });
+    if (host === 'api.openbeta.io') return Response.json({ data: { areas: [georgia], area: georgia } });
+    return fixture(url, init);
+  });
+  const directory = await (await get('/directory.json')).json();
+  assert.ok(directory['United States'].includes('Georgia'));
+  const found = await (await get('/search?region=Georgia')).json();
+  assert.ok(found.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'failed'));
+  const [source] = found.areas.find(match => match.name === 'Georgia').sources;
+  assert.equal(source.providerId, 'openbeta');
+  const browse = await (await get('/browse?' + new URLSearchParams({ id: source.externalId, source: source.providerId, label: 'Georgia' }))).json();
+  assert.equal(browse.name, 'Georgia');
+  assert.equal(browse.areas[0].name, 'Example Wall');
+});
+
 test('Mountain Project child counts, including zero, survive browse selection and expose conflicts', async t => {
   const get = await start(t, async (url, init) => {
     const page = new URL(url);
