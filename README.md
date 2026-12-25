@@ -25,7 +25,7 @@ A guide can answer from a fresh exact match that satisfies the filters. Each oth
 
 Climbs are fresh for 24 hours, areas for 30 days, and listings for 7 days. Confirmed empty listings expire after 1 hour. An expired exact match or listing can serve older data while refreshing in the background. Climb names older than 7 days and area names older than 90 days are excluded from local name search. On a provider error, the prior listing remains available. Partial refreshes only remove membership where the guide confirms coverage. Concurrent identical anonymous lookups share a request within one process, and failed lookups back off for 5 seconds.
 
-The browser requests a provider-free preview in parallel and replaces it when the combined response arrives. Expand **Guide status** or **Partial results** to see incomplete coverage and older results. The search and browse JSON includes `providerStatuses` with each guide operation’s status and elapsed time. The store accumulates observed entities and membership over time. There is no scheduled crawl or automatic row eviction.
+The browser requests a provider-free preview in parallel and replaces it when the combined response arrives. Expand **Guide status** or **Partial results** to see unavailable or denied guides and older results. The search and browse JSON includes `providerStatuses` with each guide operation’s status and elapsed time, and its `issues` still carries `incomplete` entries even though the UI hides them. The store accumulates observed entities and membership over time. There is no scheduled crawl or automatic row eviction.
 
 ### Warm popular areas
 
