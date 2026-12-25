@@ -461,6 +461,10 @@ async function resolveTrail(segments, saved, options) {
   while (!trail.length || trail.at(-1).section) {
     const next = saved[trail.length];
     if (!next?.section || next.seg !== segments[trail.length]) break;
+    // History saved before a directory change may name a node that no longer exists.
+    const resumed = [...trail, next];
+    const entries = await loadDirectory(options);
+    if (!entries.some(entry => resumed.every((step, j) => entry.prefix[j]?.seg === step.seg))) break;
     trail.push(next);
   }
   for (let i = trail.length; i < segments.length; i++) {
