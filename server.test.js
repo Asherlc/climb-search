@@ -352,7 +352,7 @@ test('name paths serve the app shell and paths.js serves JavaScript', async t =>
   const request = t.mock.fn();
   const get = await start(t, request);
   const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
-  for (const path of ['/united-states', '/united-states/california', '/united-states/california/yosemite-valley/half-dome/snake-dike']) {
+  for (const path of ['/north-america', '/north-america/united-states/california', '/north-america/united-states/california/yosemite-valley/half-dome/snake-dike']) {
     const response = await get(path);
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /^text\/html/);
