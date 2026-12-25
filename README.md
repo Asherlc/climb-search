@@ -4,7 +4,7 @@ Look up outdoor routes and boulders on OpenBeta, Mountain Project, KAYA, 8a.nu a
 
 ## Run locally
 
-Use Node.js 24.2 or later within majors 24–26 and npm.
+Use Node.js 24.2 or newer in the 24.x or 26.x major line, and npm.
 
 ```sh
 npm ci
@@ -26,6 +26,16 @@ A guide can answer from a fresh exact match that satisfies the filters. Each oth
 Climbs are fresh for 24 hours, areas for 30 days, and listings for 7 days. Confirmed empty listings expire after 1 hour. An expired exact match or listing can serve older data while refreshing in the background. Climb names older than 7 days and area names older than 90 days are excluded from local name search. On a provider error, the prior listing remains available. Partial refreshes only remove membership where the guide confirms coverage. Concurrent identical anonymous lookups share a request within one process, and failed lookups back off for 5 seconds.
 
 The browser requests a provider-free preview in parallel and replaces it when the combined response arrives. Expand **Guide status** or **Partial results** to see unavailable or denied guides and older results. The search and browse JSON includes `providerStatuses` with each guide operation’s status and elapsed time, and its `issues` still carries `incomplete` entries even though the UI hides them. The store accumulates observed entities and membership over time. There is no scheduled crawl or automatic row eviction.
+
+### Source details
+
+Select **Details** beside a guide to open that source’s area or climb. Search, browse, and warming never trigger additional detail requests per row. Area statistics come from the guide’s existing listing. Provisional rows have no detail actions. Closing the dialog or navigating cancels the browser request.
+
+The server runs a fixed in-process query with a new catalogue root for one native source. There is no public GraphQL endpoint. Use `GET /detail` with `source`, `kind` (area or climb), and the original `id`. Include the catalogue `url` for KAYA and for 8a.nu climbs. The server allows five seconds for the result and requests up to five photos, videos and posts each. KAYA uses at most three reads, OpenBeta two, and the other guides one. A photo count or topo ID does not imply image access. Media opens through external links. Check the original source for rights, current conditions and access.
+
+With PostgreSQL, confirmed public fields in `shadow_details` are fresh for one day per provider, kind and native ID. Concurrent reads can share a load. `local=1` only reads stored data (204 on a miss) and `refresh=1` requests a new observation. A partial result shows the available fields without replacing a confirmed record. A failed read returns older data marked stale, or HTTP 502 when unavailable. Without PostgreSQL, each selection reads the guide directly.
+
+All theCrag details bypass storage, previews and shared loads. Website results use the current tab’s local session when available. API results need an approved key. The server selects the API if both credentials are supplied.
 
 ### Warm popular areas
 
@@ -50,9 +60,10 @@ Connect the repository to a new [Render Web Service](https://render.com/docs/web
 ## Interpreting results
 
 - Region and local area filters match labels anywhere in the location path. Both must match when supplied. Missing location labels can hide results. 8a.nu supports climb search and area browsing.
-- The homepage starts with a [Mountain Project](https://www.mountainproject.com/route-guide) snapshot in `directory.json`. Selecting a region asks the shared catalogue for matching areas, then loads their direct subareas and climbs together. Links carry each source's native ID. The server normalizes Mountain Project's empty parent and skips unnamed areas before passing the response to the adapter.
+- The homepage's geographic names in `directory.json` are shortcuts only. Selecting one calls `ClimbingCatalogue.searchAreas(region)` and preserves the library's returned groups; opening a matching area calls `ClimbingCatalogue.getAreaRoutes` for its subareas and climbs. The names use `countries-list` 3.4.1 (MIT) as a one-time source, with the 50 United States states and useful place names retained from the earlier directory. The list does not define guide coverage.
+- Area pages use name paths that start with the continent, such as `/europe/france/fontainebleau` and `/north-america/united-states/california/yosemite-national-park`, ending in a climb page when you pick a climb. Continent and country pages without guide data, like `/europe` or `/north-america/united-states`, list their directory places. A directory place resolves by cross-guide area search to the area with exactly that name. Each deeper segment is resolved from its parent's listing. Links within the app keep each guide's native IDs in browser history; a pasted link without them is resolved one level at a time, which is slow on cold caches and faster with the shadow database. Duplicate sibling names get `-2`, `-3`, and so on. Old `?browse=` links still work.
 - A browse view also includes a single unambiguous same-name listing from another guide within 1 km of the selected pin. These nearby guides are labeled. The catalogue decides whether to group each child or climb. Conflicting records stay separate and each source retains its grade and link.
-- Mountain Project links carry the parent’s subarea count when available. With PostgreSQL enabled, shared lookups use counts recorded from the provider. A conflicting count in a link can flag incomplete results for that request without changing the cached listing.
+- Native area links state their source and carry each matched guide's native ID. Mountain Project links carry the parent's subarea count when available, including zero. With PostgreSQL enabled, shared lookups use counts recorded from the provider. A conflicting count in a link can flag incomplete results for that request without changing the cached listing.
 - KAYA loads climbs and subareas in pages of 25. If a later page times out, the app can still show completed pages with a partial coverage warning.
 - Providers can restrict requests, change formats or return partial lists. Public requests have a 12-second overall deadline and individual browse requests time out after 5 seconds. Expand **Partial results** or **Guide status** beside the result count for details.
 - Even an exact name can refer to different climbs. Confidence comes from the catalogue. Verify grades, location and access at the linked source.
