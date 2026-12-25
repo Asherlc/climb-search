@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { slug, assignSlugs } from './paths.js';
+import { slug, sectionSlug, assignSlugs } from './paths.js';
 
 test('slug normalizes diacritics and punctuation and keeps non-Latin letters', () => {
   assert.equal(slug('Café Crème'), 'cafe-creme');
@@ -28,12 +28,16 @@ test('area names take precedence over climb names with the same slug', () => {
     ['the-wall', 'the-wall-2', 'the-wall-3', 'other']);
 });
 
-test('directory.json place names get unique slugs in file order', () => {
+test('directory place names are unique within each section, which leads the path', () => {
   const directory = JSON.parse(readFileSync(new URL('./directory.json', import.meta.url), 'utf8'));
-  const names = Object.values(directory).flatMap(places => Object.keys(places));
-  const slugs = assignSlugs(names);
-  assert.equal(slugs.length, names.length);
-  assert.equal(new Set(slugs).size, slugs.length);
-  const georgias = names.map((name, i) => [name, slugs[i]]).filter(([name]) => name === 'Georgia');
-  assert.deepEqual(georgias, [['Georgia', 'georgia'], ['Georgia', 'georgia-2'], ['Georgia', 'georgia-3']]);
+  const sections = Object.keys(directory).map(sectionSlug);
+  assert.equal(new Set(sections).size, sections.length);
+  assert.ok(sections.includes('united-states'));
+  for (const places of Object.values(directory)) {
+    const slugs = assignSlugs(places);
+    assert.equal(new Set(slugs).size, slugs.length);
+  }
+  const georgia = Object.entries(directory).filter(([, places]) => places.includes('Georgia'))
+    .map(([section, places]) => [sectionSlug(section), assignSlugs(places)[places.indexOf('Georgia')]]);
+  assert.deepEqual(georgia, [['united-states', 'georgia'], ['europe', 'georgia'], ['asia', 'georgia']]);
 });

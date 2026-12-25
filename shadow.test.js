@@ -34,6 +34,7 @@ async function serve(store, request) {
   const server = createApp(request, { store }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {
+    response: async (path, options) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options),
     get: async (path, options) => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, options);
       assert.equal(response.status, 200);
@@ -444,4 +445,87 @@ test('database failures leave normal guide lookups available', { skip: !database
   assert.equal(fixture.calls.length, 0);
   assert.deepEqual(ids(await app.get(search(climbName))), ['123']);
   assert.equal(warning.mock.calls[0].arguments[0], 'Shadow database operation failed.');
+});
+
+test('public detail rows reuse by provider, kind and ID; refresh replaces confirmed data only', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  let grade = 'V3';
+  let fail = false;
+  const fixture = simulatedGuides(async url => {
+    if (url.pathname === '/api/v2/routes/123' || url.pathname === '/api/v2/areas/123') {
+      await delay(20);
+      if (fail) return new Response('provider detail failure', { status: 503 });
+      return Response.json({ id: 123, title: url.pathname.includes('/areas/') ? 'Area 123' : 'Climb 123',
+        sections: [], access_notes: [], rating: 0, difficulty: grade, first_ascent: null });
+    }
+    return projectSearch([]);
+  });
+  const app = await serve(store, fixture.request);
+  t.after(() => app.close());
+  const path = '/detail?source=mountain-project&kind=climb&id=123';
+  assert.equal((await app.response(path + '&local=1')).status, 204);
+  const simultaneous = await Promise.all([app.get(path), app.get(path)]);
+  assert.deepEqual(simultaneous.map(result => result.detail.grade), ['V3', 'V3']);
+  const callsAfterFirst = fixture.projectCalls();
+  assert.equal(callsAfterFirst, 1);
+  assert.equal((await app.get(path)).status, 'local');
+  assert.equal(fixture.projectCalls(), callsAfterFirst);
+  assert.equal((await app.get(path + '&local=1')).detail.grade, 'V3');
+  assert.equal((await app.get('/detail?source=mountain-project&kind=area&id=123')).detail.name, 'Area 123');
+  assert.equal((await store.detail('mountain-project', 'climb', '123')).payload.grade, 'V3');
+  assert.equal((await store.detail('mountain-project', 'area', '123')).payload.name, 'Area 123');
+  const crag = simulatedGuides(() => projectSearch([]), url => {
+    if (url.pathname === '/api/node/id/31') return Response.json({ data: {
+      id: '31', type: 'route', name: 'Private Topo', grade: 'V5', stars: 0, numberPhotos: 2,
+      topos: [{ id: 5, width: 100, height: 200 }],
+    } });
+    return Response.json({ data: [] });
+  });
+  const privateApp = await serve(store, crag.request);
+  t.after(() => privateApp.close());
+  const privateResponse = await privateApp.response('/detail?source=thecrag&kind=climb&id=31', { headers: { 'X-TheCrag-Key': 'dummy-key' } });
+  assert.equal(privateResponse.status, 200);
+  assert.equal(await store.detail('thecrag', 'climb', '31'), undefined);
+
+  grade = 'V5';
+  assert.equal((await app.get(path + '&refresh=1')).detail.grade, 'V5');
+  fail = true;
+  const stale = await app.get(path + '&refresh=1');
+  assert.equal(stale.status, 'stale');
+  assert.equal(stale.detail.grade, 'V5');
+  assert.equal((await store.detail('mountain-project', 'climb', '123')).payload.grade, 'V5');
+  await store.saveDetail('openbeta', 'climb', '123', { name: 'OpenBeta clone' });
+  assert.equal((await store.detail('openbeta', 'climb', '123')).payload.name, 'OpenBeta clone');
+  const { rows } = await store.pool.query('SELECT provider, kind, native_id FROM shadow_details ORDER BY provider,kind,native_id');
+  assert.deepEqual(rows, [
+    { provider: 'mountain-project', kind: 'area', native_id: '123' },
+    { provider: 'mountain-project', kind: 'climb', native_id: '123' },
+    { provider: 'openbeta', kind: 'climb', native_id: '123' },
+  ]);
+});
+
+test('a partial detail refresh does not overwrite a confirmed public shadow row', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  let failPosts = false;
+  const fixture = (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.query.includes('ClimbDetail')) return Response.json({ data: { webClimb: {
+      id: '1720', slug: 'crag-route', name: 'KAYA Route', grade: { name: 'V3' }, description: null, rating: failPosts ? 5 : 4,
+    } } });
+    if (body.query.includes('ClimbMediaLinks')) return Response.json({ data: { webClimbMediaLinksForClimb: [] } });
+    if (body.query.includes('Community')) {
+      if (failPosts) return new Response('not public', { status: 503 });
+      return Response.json({ data: { webPostsForClimb: [] } });
+    }
+    throw new Error('Unexpected KAYA detail fixture request');
+  };
+  const app = await serve(store, fixture);
+  t.after(() => app.close());
+  const path = '/detail?' + new URLSearchParams({ source: 'kaya', kind: 'climb', id: '1720', url: 'https://kaya-app.kayaclimb.com/climb/crag-route' });
+  assert.equal((await app.get(path)).detail.rating, 4);
+  failPosts = true;
+  const refreshed = await app.get(path + '&refresh=1');
+  assert.equal(refreshed.status, 'partial');
+  assert.equal(refreshed.detail.rating, 5);
+  assert.equal((await store.detail('kaya', 'climb', '1720')).payload.rating, 4);
 });

@@ -18,3 +18,8 @@ export function assignSlugs(names) {
     return result;
   });
 }
+
+// The directory section is the first path segment.
+export function sectionSlug(name) {
+  return slug(name);
+}
