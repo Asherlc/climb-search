@@ -39,7 +39,6 @@ export async function until(signal, action, deferAbort = false) {
 
 export function createNativeAdapter(provider, transport, key, signedIn) {
   const metadata = {};
-  const paths = new Map();
 
   async function mountainProject(url, init) {
     const response = await transport(url, init);
@@ -47,11 +46,6 @@ export function createNativeAdapter(provider, transport, key, signedIn) {
     const data = await response.json();
     if (Array.isArray(data.hits)) {
       data.hits = data.hits.filter(({ _source: hit }) => hit.title?.trim());
-      for (const { _source: hit } of data.hits) {
-        if (hit.type === 'Route' && typeof hit.breadcrumbs === 'string') {
-          paths.set(hit.url, hit.breadcrumbs.split(' > ').filter(Boolean));
-        }
-      }
     } else {
       if (data.parent?.id === 0) data.parent = null;
       const count = data.children.length;
@@ -84,7 +78,7 @@ export function createNativeAdapter(provider, transport, key, signedIn) {
   const adapter = provider === 'thecrag'
     ? (key ? factories['thecrag-api']() : factories['thecrag-web']())
     : factories[provider]();
-  return { adapter, metadata, paths };
+  return { adapter, metadata };
 }
 
 function listingArea(provider, result, metadata) {
@@ -160,23 +154,14 @@ export class ShadowGuides {
 
   async native(provider, operation, args, signal, key, signedIn) {
     const transport = (url, init) => this.request(url, { ...init, signal });
-    const { adapter, metadata, paths } = createNativeAdapter(provider, transport, key, signedIn);
+    const { adapter, metadata } = createNativeAdapter(provider, transport, key, signedIn);
     try {
       // Give KAYA one event-loop turn to surface completed pages after cancellation.
       const result = await until(signal, () => adapter[operation](...args), provider === 'kaya' && operation === 'getAreaRoutes');
-      if (operation === 'search' && paths.size) {
-        for (const candidate of result.candidates) {
-          const names = paths.get(candidate.url);
-          if (names?.length > 1 && candidate.locations.length === 1 && candidate.locations[0].name === names.at(-1)) {
-            candidate.locations.unshift(...names.slice(0, -1).map(name =>
-              ({ name, scope: 'area', externalId: null, coordinates: null })));
-          }
-        }
-      }
       if (operation === 'getAreaRoutes' && (result.searchArea?.externalId !== args[0] || result.searchArea.scope !== 'area')) {
         throw new Error('Unexpected provider area identity.');
       }
-      if (metadata.skippedUnnamed && result.childAreas) result.childAreas.complete = false;
+      if (metadata.skippedUnnamed && result.childAreas) Object.assign(result.childAreas, { complete: false, coverage: 'truncated' });
       // KAYA returns its completed pages when a later page is cut off.
       if (provider === 'kaya' && operation === 'getAreaRoutes' && signal.aborted) metadata.truncated = true;
       return { result, metadata };
@@ -258,8 +243,8 @@ export class ShadowGuides {
               loadArgs = [term, { ...args[1], expectedChildAreasCount: trusted?.childAreasCount ?? undefined }];
             }
             const value = await this.native(adapterId, operation, loadArgs, AbortSignal.timeout(browsing ? 5000 : 12000));
-            // OpenBeta reports a query error as an empty, incomplete answer.
-            const answered = reusable && !value.metadata.denied && (value.result.complete || value.result.areas.length);
+            // OpenBeta reports a query error as an empty, truncated answer.
+            const answered = reusable && !value.metadata.denied && (value.result.coverage !== 'truncated' || value.result.areas.length);
             if (answered) this.remember(id, value);
             await database(() => listing
               ? this.saveListing(provider, term, value)
@@ -287,7 +272,8 @@ export class ShadowGuides {
             observe(provider, operation, result, metadata, status);
             if (listing || !fresh.length) return result;
             const items = uniqueById([...fresh.map(item => item.payload), ...result[field]]);
-            return { [field]: items, complete: result.complete && items.length === result[field].length };
+            if (items.length === result[field].length) return result;
+            return { [field]: items, complete: false, coverage: result.coverage === 'truncated' ? 'truncated' : 'unverified' };
           } catch (error) {
             if (error.denied) status = 'denied';
             if (signal.aborted || !(listing ? cached : local.length)) throw error;
@@ -320,7 +306,7 @@ export class ShadowGuides {
           // A conflicting link only downgrades coverage for this caller.
           if (provider === 'mountain-project' && expected !== undefined && children?.complete &&
               expected !== children.areas.length) {
-            return { ...result, childAreas: { ...children, complete: false } };
+            return { ...result, childAreas: { ...children, complete: false, coverage: 'truncated' } };
           }
           return result;
         };

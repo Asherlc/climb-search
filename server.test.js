@@ -196,7 +196,7 @@ test('Mountain Project child counts, including zero, survive browse selection an
   const { externalId, childAreasCount } = parent.areas[0].sources[0];
   assert.equal(childAreasCount, 0);
   const childUrl = '/browse?id=' + externalId + '&label=Zero+Child';
-  assert.ok(childWarning(await (await get(childUrl)).json()));
+  assert.equal(childWarning(await (await get(childUrl)).json()), false);
   for (const url of [childUrl, childUrl + '&kaya=2', '/browse?id=2&source=kaya&mountain-project=457&label=Zero+Child']) {
     const child = await (await get(url + '&mp-child-count=' + childAreasCount)).json();
     assert.ok(child.sources.some(source => source.url === 'https://www.mountainproject.com/area/457/zero-child'));
@@ -785,6 +785,109 @@ const emptyGuides = (url) => {
   if (host === 'www.thecrag.com') return Response.json({ data: [] });
   throw new Error('Unexpected provider ' + host);
 };
+
+test('a region with an area or climb name keeps places in that region', async t => {
+  const areaHit = (id, title, breadcrumbs, location) => ({ _source: {
+    id: 'areas.' + id, type: 'Area', title, breadcrumbs, location,
+    url: `https://www.mountainproject.com/area/${id}/area`,
+  } });
+  const routeHit = (id, breadcrumbs) => ({ _source: {
+    id: 'routes.' + id, type: 'Route', title: 'Unique Test Route', breadcrumbs,
+    url: `https://www.mountainproject.com/route/${id}`, tags: ['Sport'], difficulty: { string: '5.10' },
+  } });
+  const request = async (url, init) => {
+    const page = new URL(url);
+    if (page.hostname !== 'www.mountainproject.com') return emptyGuides(url);
+    if (init.body && JSON.parse(init.body).types?.[0] === 'Area') {
+      return Response.json({ total: { value: 2, relation: 'eq' }, hits: [
+        areaHit('456', 'Example Wall', 'California', [-120, 37]),
+        areaHit('789', 'Baja Example Wall', 'International > North America > Mexico > Baja California', [-116, 31]),
+      ] });
+    }
+    return Response.json({ total: { value: 4, relation: 'eq' }, hits: [
+      routeHit('104', ''),
+      routeHit('101', 'New Mexico > Albuquerque'),
+      routeHit('102', 'International > North America > Mexico > Baja California'),
+      routeHit('103', 'California > Yosemite National Park'),
+    ] });
+  };
+  const get = await start(t, request);
+  const areas = await (await get('/search?region=California&area=Example+Wall')).json();
+  assert.deepEqual(areas.areas.map(a => a.sources[0].externalId), ['456']);
+
+  const mexico = await (await get('/search?name=Unique+Test+Route&region=Mexico')).json();
+  const found = page => page.climbs.map(c => [c.sources[0].externalId, c.unconfirmed]);
+  assert.deepEqual(found(mexico), [['102', false], ['104', true]]);
+
+  const california = await (await get('/search?name=Unique+Test+Route&region=California')).json();
+  assert.deepEqual(found(california), [['103', false], ['104', true]]);
+
+  const yosemite = await (await get('/search?name=Unique+Test+Route&region=Yosemite')).json();
+  assert.deepEqual(found(yosemite), [['103', false], ['104', true]]);
+});
+
+test('a lone nested namesake is offered as a pick instead of opening', async t => {
+  const welsh = t.mock.fn(async (url) => {
+    const page = new URL(url);
+    if (page.hostname !== 'www.mountainproject.com') return new Response(null, { status: 503 });
+    if (page.searchParams.get('q')) return Response.json({ total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.107334816', type: 'Area', title: 'California',
+      breadcrumbs: 'International > Europe > United Kingdom > Wales',
+      url: 'https://www.mountainproject.com/area/107334816/california', location: [-4, 53],
+    } }] });
+    return Response.json({ id: 107334816, title: 'California', is_leaf: false,
+      sections: [], access_notes: [], route_type_counts: { total: 0 }, child_areas_count: 1,
+      breadcrumbs: 'International > Europe > United Kingdom > Wales',
+      children: [{ type: 'Area', id: 107334817, title: 'Some Wall' }] });
+  });
+  const get = await start(t, welsh);
+  const data = await (await get('/search?region=California')).json();
+  assert.equal(data.ambiguous, true);
+  assert.equal(data.name, undefined);
+  assert.equal(data.areas.length, 1);
+  assert.equal(data.areas[0].name, 'California');
+  assert.deepEqual(data.areas[0].ancestors, ['International', 'Europe', 'United Kingdom', 'Wales']);
+  assert.ok(!welsh.mock.calls.some(({ arguments: [url] }) => url.includes('/api/v2/areas/')));
+
+  const northernIreland = t.mock.fn(async (url) => {
+    const page = new URL(url);
+    if (page.hostname !== 'www.mountainproject.com') return new Response(null, { status: 503 });
+    if (page.searchParams.get('q')) return Response.json({ total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.105868509', type: 'Area', title: 'Northern Ireland',
+      breadcrumbs: 'International > Europe > United Kingdom',
+      url: 'https://www.mountainproject.com/area/105868509/northern-ireland', location: [-6, 54],
+    } }] });
+    return Response.json({ id: 105868509, title: 'Northern Ireland', is_leaf: false,
+      sections: [], access_notes: [], route_type_counts: { total: 0 }, child_areas_count: 1,
+      breadcrumbs: 'International > Europe > United Kingdom',
+      children: [{ type: 'Area', id: 105868510, title: 'Cave Hill' }] });
+  });
+  const ni = await start(t, northernIreland);
+  const opened = await (await ni('/search?region=Northern+Ireland')).json();
+  assert.equal(opened.ambiguous, undefined);
+  assert.equal(opened.name, 'Northern Ireland');
+  assert.deepEqual(opened.areas.map(a => a.name), ['Cave Hill']);
+
+  const state = t.mock.fn(async (url) => {
+    const page = new URL(url);
+    if (['api.openbeta.io', 'typesense-01.openbeta.io'].includes(page.hostname)) return new Response(null, { status: 503 });
+    if (page.hostname !== 'www.mountainproject.com') return emptyGuides(url);
+    if (page.searchParams.get('q')) return Response.json({ total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+      id: 'areas.105708959', type: 'Area', title: 'California', breadcrumbs: '',
+      url: 'https://www.mountainproject.com/area/105708959/california', location: [-120, 37],
+    } }] });
+    return Response.json({ id: 105708959, title: 'California', is_leaf: false,
+      sections: [], access_notes: [], route_type_counts: { total: 0 }, child_areas_count: 1,
+      breadcrumbs: '',
+      children: [{ type: 'Area', id: 105833388, title: 'Yosemite National Park' }] });
+  });
+  const live = await start(t, state);
+  const real = await (await live('/search?region=California')).json();
+  assert.equal(real.ambiguous, undefined);
+  assert.equal(real.name, 'California');
+  assert.deepEqual(real.areas.map(a => a.name), ['Yosemite National Park']);
+  assert.ok(real.issues.some(i => i.providerId === 'openbeta' && i.status === 'failed'));
+});
 
 test('browse loads every repeated Mountain Project ID and validates all of them', async t => {
   const listings = {

@@ -242,6 +242,7 @@ function areaRow(item, showPath, provisional = false, child) {
   const info = element('div');
   info.append(child ? childLink(item.name, child) : searchAreaLink(item));
   if (showPath && item.ancestors.length) info.append(element('p', item.ancestors.join(' › ')));
+  if (item.unconfirmed) info.append(element('small', 'Location not confirmed'));
   row.append(info, sourceLinks(item.sources, 'area', provisional));
   return row;
 }
@@ -253,7 +254,7 @@ function climbRow(item, provisional = false, child) {
   const confidence = [...new Set(item.sources.map(s => s.confidence).filter(Boolean))];
   info.append(child ? childLink(item.name || 'Unnamed climb', child) : element('strong', item.name || 'Unnamed climb'));
   if (path.length) info.append(element('p', path.join(' › ')));
-  info.append(element('small', [item.kind, ...confidence.map(c => c + ' match')].filter(Boolean).join(' · ')));
+  info.append(element('small', [item.kind, ...confidence.map(c => c + ' match'), item.unconfirmed && 'location not confirmed'].filter(Boolean).join(' · ')));
   row.append(info, sourceLinks(item.sources, 'climb', provisional));
   return row;
 }
@@ -338,7 +339,9 @@ function render(data, browsing, trail) {
     results.append(element('h2', data.name), sourceLinks(data.sources, 'area', data.provisional));
   }
   if (data.ambiguous) {
-    results.append(element('p', 'Several places match this name. Pick one.'));
+    results.append(element('p', data.areas.length === 1
+      ? 'The guides did not return this region itself. This place has the same name.'
+      : 'Several places match this name. Pick one.'));
   }
   const children = childTrails(data, trail);
   if (data.areas.length) {
@@ -428,8 +431,9 @@ async function placeEntry(place, options) {
   const paths = area => [...area.ancestors, ...area.sources.flatMap(source => source.ancestors ?? [])];
   const score = area => mentionsSection(paths(area), place.section) ? 2
     : Object.keys(directoryData).some(other => mentionsSection(paths(area), other)) ? 0 : 1;
-  // Prefer the section's area, then the one more guides agree on.
-  const [area] = exact.sort((a, b) => score(b) - score(a) || b.sources.length - a.sources.length);
+  // Prefer the section's area, then the one more guides agree on. A namesake known to be in another
+  // section is not the place when the guides did not return the place itself.
+  const [area] = exact.filter(area => area.resolved || score(area)).sort((a, b) => score(b) - score(a) || b.sources.length - a.sources.length);
   return area ? { name: area.name, seg: place.slug, params: areaParams(area) } : null;
 }
 

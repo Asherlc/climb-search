@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { ClimbingCatalogue } from '@dofek/climbing-catalogue/catalogue';
 import { catalogueAreasAreNearby, normalizeCatalogueName } from '@dofek/climbing-catalogue/matching';
+import { catalogueRegionPlacement } from '@dofek/climbing-catalogue/regions';
 import { signInToTheCrag } from '@dofek/climbing-catalogue/thecrag';
 import { detailTarget, readDetail } from './detail.js';
 import { ShadowStore } from './shadow-store.js';
@@ -44,7 +45,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const regionOnly = !browsing && !name && !area && Boolean(region);
 
   const matches = (labels, term) => labels.some(label => normalizeCatalogueName(label).includes(normalizeCatalogueName(term)));
-  const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
+  const matchesArea = labels => !area || matches(labels, area);
+  const placement = sources => region ? catalogueRegionPlacement({ sources }, region) : 'inside';
   const sourceId = params.get('source') || (params.has('id') ? 'mountain-project' : '');
   const id = params.get('id');
   const ids = provider => selectedIds(params, provider);
@@ -52,11 +54,14 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const adapters = guides.adapters({
     signal, key, browsing: browsing || regionOnly, reuseAnswers: regionOnly, localOnly, signedIn,
     qualifies(provider, kind, item) {
-      if (kind === 'climb') return item.setting !== 'indoor' && matchesClimb(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name));
+      if (kind === 'climb') {
+        return item.setting !== 'indoor' && matchesArea(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name)) &&
+          placement([{ attribution: { providerId: provider }, climb: item }]) === 'inside';
+      }
       if (browsing) return ids(provider).includes(item.externalId);
       // Saved rows cannot show whether they hold every place with this name, so they never answer alone.
       if (regionOnly) return false;
-      return !area || !region || matches(item.ancestors, region);
+      return placement([{ attribution: { providerId: provider }, area: item }]) === 'inside';
     },
     refresh: params.get('refresh') === '1',
     report: status => providerStatuses.push(status),
@@ -81,8 +86,9 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     if (!rows.length) return [];
     const labels = rows.flatMap(s => s.areas);
     // Region contents come from the resolved region's listing and may not repeat the region name.
-    if (!browsing && !regionOnly && !matchesClimb(labels)) return [];
-    return [{ name: climb.name, kind: climb.kind, sources: rows }];
+    const place = browsing || regionOnly ? 'inside' : placement(outdoor);
+    if (place === 'outside' || (!browsing && !regionOnly && !matchesArea(labels))) return [];
+    return [{ name: climb.name, kind: climb.kind, sources: rows, unconfirmed: place === 'unlocated' }];
   }
 
   if (browsing) {
@@ -164,7 +170,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     issues.push(...found.issues);
     // Place pages ask for the choices alone, then browse the one they need.
     const choicesOnly = params.get('choices') === '1';
-    if (found.regions.length === 1 && !choicesOnly) {
+    if (found.regions.length === 1 && found.regions[0].resolved && !choicesOnly) {
       const [match] = found.regions;
       const page = await catalogue.getAreaRoutes(match.region);
       result.name = match.region.area.name;
@@ -181,13 +187,16 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
           .map(s => s.area.ancestors)
           .reduce((a, b) => b.length > a.length ? b : a, []);
         row.ancestors = usState ? ['United States'] : longest;
+        row.resolved = entry.resolved;
         return row;
       });
     }
   } else {
-    const page = await catalogue.searchAreas(area || region);
-    result.areas = page.areas.filter(item => !area || !region ||
-      item.sources.some(s => matches(s.area.ancestors, region))).map(areaRow);
+    const page = await catalogue.searchAreas(area);
+    result.areas = page.areas.flatMap(item => {
+      const place = placement(item.sources);
+      return place === 'outside' ? [] : [{ ...areaRow(item), unconfirmed: place === 'unlocated' }];
+    });
     issues.push(...page.issues);
   }
 
@@ -213,7 +222,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     const term = normalizeCatalogueName(name || area || region || '');
     const rank = item => normalizeCatalogueName(item.name || '') === term ? 1 : 0;
     for (const list of [result.areas, result.climbs]) {
-      list.sort((a, b) => rank(b) - rank(a) || (a.name || '').localeCompare(b.name || ''));
+      list.sort((a, b) => Boolean(a.unconfirmed) - Boolean(b.unconfirmed) || rank(b) - rank(a) || (a.name || '').localeCompare(b.name || ''));
     }
   }
   return result;

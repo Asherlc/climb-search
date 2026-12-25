@@ -197,7 +197,7 @@ test('warm and restart restore adapter entities and directory metadata with live
   assert.deepEqual(ids(repeated), ids(crawled));
   assert.equal(fixture.projectCalls(), afterSearch);
   assert.equal(status(repeated, 'mountain-project', 'search'), 'local');
-  assert.ok(repeated.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'incomplete'));
+  assert.ok(!repeated.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'incomplete'));
   assert.ok(repeated.providerStatuses.every(item => Number.isInteger(item.durationMs) && item.durationMs >= 0));
   assert.deepEqual(ids(await restarted.get(search(climbName, '&region=California&area=example-wall'))), ['123', '790', '791']);
   assert.equal(fixture.projectCalls(), afterSearch);
