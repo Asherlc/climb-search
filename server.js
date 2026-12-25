@@ -15,6 +15,12 @@ const assets = new Map([
   ['/directory.json', 'application/json', 'directory.json'],
 ].map(([path, type, file]) => [path, { type, content: readFileSync(new URL(file, import.meta.url)) }]));
 
+function selectedIds(params, provider) {
+  const sourceId = params.get('source') || (params.has('id') ? 'mountain-project' : '');
+  const id = params.get('id');
+  return [...new Set([...(provider === sourceId && id ? [id] : []), ...params.getAll(provider)])];
+}
+
 function areaRow({ area, sources }) {
   return {
     name: area.name, ancestors: area.ancestors,
@@ -40,15 +46,15 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
   const sourceId = params.get('source') || (params.has('id') ? 'mountain-project' : '');
   const id = params.get('id');
-  const selectedId = provider => provider === sourceId ? id : params.get(provider);
+  const ids = provider => selectedIds(params, provider);
 
   const adapters = guides.adapters({
     signal, key, browsing: browsing || regionOnly, localOnly, signedIn,
     qualifies(provider, kind, item) {
       if (kind === 'climb') return item.setting !== 'indoor' && matchesClimb(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name));
-      if (browsing) return item.externalId === selectedId(provider);
-      // A cached nested namesake must not stop a guide being asked for the region itself.
-      if (regionOnly) return item.ancestors.length <= 1;
+      if (browsing) return ids(provider).includes(item.externalId);
+      // The cache cannot tell whether it holds every place with this name, so always ask the guides.
+      if (regionOnly) return false;
       return !area || !region || matches(item.ancestors, region);
     },
     refresh: params.get('refresh') === '1',
@@ -80,22 +86,21 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   if (browsing) {
     let label = params.get('label')?.trim();
     // Directory links carry each guide's native area ID.
-    const selected = adapters.flatMap(({ providerId, adapterId = providerId }) => {
-      const externalId = selectedId(providerId);
-      if (!externalId) return [];
-      const attribution = { providerId, externalId };
-      const area = { externalId };
-      const rawCount = providerId === 'mountain-project' ? params.get('mp-child-count') : null;
-      if (rawCount !== null) area.childAreasCount = Number(rawCount);
-      if (providerId === 'mountain-project') {
-        if (childAreasCount !== undefined) area.childAreasCount = childAreasCount;
-        attribution.sourceLabel = 'Mountain Project';
-        attribution.url = 'https://www.mountainproject.com/area/' + externalId;
-      } else if (providerId === 'thecrag') {
-        attribution.url = 'https://www.thecrag.com/en/climbing/world/area/' + externalId;
-      }
-      return [{ area, attribution, adapterId }];
-    });
+    const selected = adapters.flatMap(({ providerId, adapterId = providerId }) =>
+      ids(providerId).map((externalId, index) => {
+        const attribution = { providerId, externalId };
+        const area = { externalId };
+        const rawCount = providerId === 'mountain-project' && index === 0 ? params.get('mp-child-count') : null;
+        if (rawCount !== null) area.childAreasCount = Number(rawCount);
+        if (providerId === 'mountain-project') {
+          if (childAreasCount !== undefined && index === 0) area.childAreasCount = childAreasCount;
+          attribution.sourceLabel = 'Mountain Project';
+          attribution.url = 'https://www.mountainproject.com/area/' + externalId;
+        } else if (providerId === 'thecrag') {
+          attribution.url = 'https://www.thecrag.com/en/climbing/world/area/' + externalId;
+        }
+        return { area, attribution, adapterId };
+      }));
     // Older bookmarks only carry the Mountain Project ID. Reuse the response
     // when the catalogue loads the combined listing.
     let initial;
@@ -309,7 +314,8 @@ export function createApp(request = fetch, options = {}) {
       if (!validAreaId(sourceId, id) ||
           (rawChildAreasCount !== null && (!hasProject ||
             !/^\d+$/.test(rawChildAreasCount) || !Number.isSafeInteger(childAreasCount))) ||
-          areaProviders.some(a => params.has(a) && !validAreaId(a, params.get(a))) ||
+          areaProviders.some(a => selectedIds(params, a).length > 10 ||
+            selectedIds(params, a).some(value => !validAreaId(a, value))) ||
           params.get('label')?.length > 200) return res.writeHead(400).end('Invalid area.');
     } else if (!(name || area || region) || [name, area, region].some(value =>
       value.length > 120 || (value && !normalizeCatalogueName(value)))) {

@@ -172,7 +172,7 @@ function areaLink({ name, id, sources = [] }) {
   const params = new URLSearchParams({ browse: first.externalId, source: first.providerId, label: name });
   const mountainProject = sources.find(source => source.providerId === 'mountain-project');
   if (mountainProject?.childAreasCount !== undefined) params.set('mp-child-count', String(mountainProject.childAreasCount));
-  for (const s of others) params.set(s.providerId, s.externalId);
+  for (const s of others) params.append(s.providerId, s.externalId);
   return link(name, '/?' + params);
 }
 

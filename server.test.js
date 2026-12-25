@@ -750,3 +750,48 @@ test('browse includes nearby namesakes, leaves distant ones separate and preserv
   assert.deepEqual(data.areas.map(a => a.sources.map(s => s.externalId)), [['457', '30']]);
   assert.deepEqual(data.otherAreas.map(a => a.sources[0].externalId), ['1722']);
 });
+
+const emptyGuides = (url) => {
+  const host = new URL(url).hostname;
+  if (host === 'typesense-01.openbeta.io') return Response.json({ found: 0, page: 1, search_cutoff: false, hits: [] });
+  if (host === 'api.openbeta.io') return Response.json({ data: { areas: [], area: null, climb: null } });
+  if (host === 'kaya-beta.kayaclimb.com') return Response.json({ data: { webSearchForClimb: [], webSearchForLocation: [] } });
+  if (host === 'vlcapi.vertical-life.info') return Response.json({ items: [] });
+  if (host === 'www.thecrag.com') return Response.json({ data: [] });
+  throw new Error('Unexpected provider ' + host);
+};
+
+test('browse loads every repeated Mountain Project ID and validates all of them', async t => {
+  const listings = {
+    '106554674': { id: 106554674, title: 'Georgia', is_leaf: false,
+      sections: [], access_notes: [], route_type_counts: { total: 0 }, child_areas_count: 1,
+      breadcrumbs: '', children: [{ type: 'Area', id: 111111, title: 'Sector A', child_areas_count: 0 }] },
+    '125577223': { id: 125577223, title: 'Georgia', is_leaf: false,
+      sections: [], access_notes: [], route_type_counts: { total: 0 }, child_areas_count: 0,
+      breadcrumbs: 'International > Asia', children: [] },
+  };
+  const request = t.mock.fn(async (url) => {
+    const page = new URL(url);
+    if (page.hostname !== 'www.mountainproject.com') return emptyGuides(url);
+    const id = page.pathname.includes('/api/v2/areas/') ? page.pathname.split('/').at(-1) : null;
+    return listings[id] ? Response.json(listings[id]) : new Response(null, { status: 404 });
+  });
+  const get = await start(t, request);
+  const both = await (await get('/browse?id=106554674&mountain-project=125577223')).json();
+  assert.deepEqual(both.sources.map(s => s.externalId), ['106554674', '125577223']);
+  assert.deepEqual(both.areas.map(a => a.sources[0].externalId), ['111111']);
+  assert.ok(request.mock.calls.some(({ arguments: [url] }) => url.endsWith('/api/v2/areas/125577223')));
+
+  // mp-child-count describes only the first Mountain Project ID.
+  const counted = await (await get('/browse?id=106554674&mountain-project=125577223&mp-child-count=1')).json();
+  assert.equal(counted.issues.some(i => i.status === 'incomplete' && i.message.includes('child-area list')), false);
+
+  assert.equal((await get('/browse?id=106554674&mountain-project=not-an-id')).status, 400);
+  assert.equal((await get('/browse?id=106554674&kaya=1720&kaya=bad')).status, 400);
+  const eleven = '/browse?id=106554674&' + Array.from({ length: 10 }, (_, index) =>
+    'mountain-project=' + (200001 + index)).join('&');
+  assert.equal((await get(eleven)).status, 400);
+  const ten = '/browse?id=106554674&' + Array.from({ length: 9 }, (_, index) =>
+    'mountain-project=' + (200001 + index)).join('&');
+  assert.equal((await get(ten)).status, 200);
+});

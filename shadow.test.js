@@ -546,6 +546,45 @@ test('region search ignores a cached nested namesake and local preview is disabl
   assert.ok(fixture.calls.some(call => call.host === 'www.mountainproject.com' && call.path.includes('/api/v2/search')));
 });
 
+test('a cached Georgia state does not hide Georgia the country', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  let down = false;
+  const fixture = simulatedGuides(async (url) => {
+    if (down) return new Response(null, { status: 503 });
+    if (url.pathname.includes('/api/v2/areas/')) return Response.json({
+      id: 106554674, title: 'Georgia', is_leaf: false, sections: [], access_notes: [],
+      route_type_counts: { total: 0 }, child_areas_count: 1, breadcrumbs: '',
+      children: [{ type: 'Area', id: 106554675, title: 'Example Wall', child_areas_count: 0 }],
+    });
+    if (url.searchParams.get('q') === 'Georgia') return Response.json({ total: { value: 2, relation: 'eq' }, hits: [
+      { _source: { id: 'areas.106554674', type: 'Area', title: 'Georgia', breadcrumbs: '',
+        url: 'https://www.mountainproject.com/area/106554674/georgia', location: [-83, 32] } },
+      { _source: { id: 'areas.125577223', type: 'Area', title: 'Georgia', breadcrumbs: 'International > Asia',
+        url: 'https://www.mountainproject.com/area/125577223/georgia', location: [43, 42] } },
+    ] });
+    return Response.json({ total: { value: 0, relation: 'eq' }, hits: [] });
+  });
+  const app = await serve(store, fixture.request);
+  t.after(() => app.close());
+
+  // Only the US state of Georgia is cached.
+  await store.saveSearch('mountain-project', 'area', [{
+    externalId: '106554674', scope: 'area', name: 'Georgia', coordinates: null,
+    ancestors: ['USA'], childAreasCount: 1,
+  }]);
+
+  const data = await app.get('/search?region=Georgia');
+  assert.ok(fixture.calls.some(call => call.host === 'www.mountainproject.com' && call.path.includes('/api/v2/search')));
+  assert.equal(data.ambiguous, true);
+  assert.deepEqual(data.areas.map(a => a.sources.map(s => s.externalId)), [['106554674'], ['125577223']]);
+
+  // Saved places still answer when the guide is down.
+  down = true;
+  const saved = await app.get('/search?region=Georgia');
+  assert.deepEqual(saved.areas.map(a => a.sources.map(s => s.externalId)), [['106554674'], ['125577223']]);
+  assert.ok(saved.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'stale'));
+});
+
 test('a partial detail refresh does not overwrite a confirmed public shadow row', { skip: !databaseUrl }, async t => {
   const { store } = await isolatedStore(t);
   let failPosts = false;
