@@ -258,7 +258,9 @@ export class ShadowGuides {
               loadArgs = [term, { ...args[1], expectedChildAreasCount: trusted?.childAreasCount ?? undefined }];
             }
             const value = await this.native(adapterId, operation, loadArgs, AbortSignal.timeout(browsing ? 5000 : 12000));
-            if (reusable && !value.metadata.denied) this.remember(id, value);
+            // OpenBeta reports a query error as an empty, incomplete answer.
+            const answered = reusable && !value.metadata.denied && (value.result.complete || value.result.areas.length);
+            if (answered) this.remember(id, value);
             await database(() => listing
               ? this.saveListing(provider, term, value)
               : store.saveSearch(provider, kind, value.result[field]));

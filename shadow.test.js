@@ -616,7 +616,9 @@ test('a guide answer is reused whole, unchanged, and only after a success', { sk
     breadcrumbs: 'International > Asia', url: 'https://www.mountainproject.com/area/200/laos', location: [102, 18] } };
   const fixture = simulatedGuides(() => status === 200 ? projectSearch([laos]) : new Response(null, { status }),
     () => new Response(null, { status: 403 }));
-  const guides = new ShadowGuides(fixture.request, store);
+  let queryError = true;
+  const guides = new ShadowGuides((url, init) => queryError && new URL(url).host === 'api.openbeta.io'
+    ? Response.json({ data: { areas: [] }, errors: [{ message: 'Unavailable' }] }) : fixture.request(url, init), store);
   const search = async (provider, options) => {
     const adapter = guides.adapters({ signal: AbortSignal.timeout(5000), browsing: true, reuseAnswers: true,
       qualifies: () => false, observe() {}, report() {}, ...options }).find(item => item.providerId === provider);
@@ -626,7 +628,11 @@ test('a guide answer is reused whole, unchanged, and only after a success', { sk
 
   await assert.rejects(search('mountain-project'));
   await assert.rejects(search('thecrag'));
+  await search('openbeta');
   assert.equal(guides.answers.size, 0);
+  queryError = false;
+  await search('openbeta');
+  assert.equal(guides.answers.size, 1);
 
   // The failure was not remembered: once its short backoff ends, the guide is asked again.
   guides.backoff.clear();
@@ -651,7 +657,7 @@ test('a guide answer is reused whole, unchanged, and only after a success', { sk
   // Keyed theCrag requests never touch remembered answers.
   await assert.rejects(guides.adapters({ signal: AbortSignal.timeout(5000), key: 'example', browsing: true, reuseAnswers: true,
     qualifies: () => false, observe() {}, report() {} }).find(item => item.adapterId === 'thecrag-api').searchAreas('Laos'));
-  assert.equal(guides.answers.size, 1);
+  assert.equal(guides.answers.size, 2);
 });
 
 test('a partial detail refresh does not overwrite a confirmed public shadow row', { skip: !databaseUrl }, async t => {
