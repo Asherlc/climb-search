@@ -131,6 +131,7 @@ test('KAYA keeps page one when page two aborts and bounds a hanging provider', {
   assert.equal(calls, 2);
   assert.equal(outcome.result.candidates.length, 25);
   assert.equal(outcome.result.complete, false);
+  assert.equal(outcome.metadata.truncated, true);
 
   const hangingController = new AbortController();
   const hangingGuides = new ShadowGuides(() => new Promise(() => {}), {});

@@ -265,7 +265,7 @@ function resultHeading(title, count, issues = []) {
   header.append(heading);
   const reasons = {
     denied: 'Access denied', failed: 'Unavailable', unnamed: 'Unnamed area skipped',
-    stale: 'Older local data', unsupported: 'No area lookup',
+    stale: 'Older local data', unsupported: 'No area lookup', truncated: 'Later pages timed out',
   };
   const guides = new Map();
   for (const { sourceLabel, status } of issues) {
@@ -281,7 +281,7 @@ function resultHeading(title, count, issues = []) {
   for (const [guide, notes] of guides) {
     list.append(element('dt', guide), element('dd', [...notes].join(' · ')));
   }
-  const partial = issues.some(i => ['failed', 'denied', 'unnamed', 'stale'].includes(i.status));
+  const partial = issues.some(i => ['failed', 'denied', 'unnamed', 'stale', 'truncated'].includes(i.status));
   details.append(element('summary', partial ? 'Partial results' : 'Guide status'), list);
   header.append(details);
   return header;
