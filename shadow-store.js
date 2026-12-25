@@ -46,7 +46,8 @@ async function upsert(client, provider, rows) {
         )
         || jsonb_strip_nulls(jsonb_build_object(
           'childAreasCount', coalesce(nullif(excluded.payload->'childAreasCount', 'null'::jsonb),
-            shadow_entities.payload->'childAreasCount')
+            shadow_entities.payload->'childAreasCount'),
+          'regionKind', coalesce(excluded.payload->'regionKind', shadow_entities.payload->'regionKind')
         ))
       ELSE excluded.payload END
   `, [provider, JSON.stringify([...unique.values()])]);

@@ -202,7 +202,7 @@ function areaLink({ name, id, sources = [] }) {
   const params = new URLSearchParams({ browse: first.externalId, source: first.providerId, label: name });
   const mountainProject = sources.find(source => source.providerId === 'mountain-project');
   if (mountainProject?.childAreasCount !== undefined) params.set('mp-child-count', String(mountainProject.childAreasCount));
-  for (const s of others) params.set(s.providerId, s.externalId);
+  for (const s of others) params.append(s.providerId, s.externalId);
   return link(name, '/?' + params);
 }
 
@@ -211,7 +211,7 @@ function areaParams({ name, sources }) {
   const params = new URLSearchParams({ id: first.externalId, source: first.providerId, label: name });
   const mountainProject = sources.find(source => source.providerId === 'mountain-project');
   if (mountainProject?.childAreasCount !== undefined) params.set('mp-child-count', String(mountainProject.childAreasCount));
-  for (const s of others) params.set(s.providerId, s.externalId);
+  for (const s of others) params.append(s.providerId, s.externalId);
   return params.toString();
 }
 
@@ -242,6 +242,7 @@ function areaRow(item, showPath, provisional = false, child) {
   const info = element('div');
   info.append(child ? childLink(item.name, child) : searchAreaLink(item));
   if (showPath && item.ancestors.length) info.append(element('p', item.ancestors.join(' › ')));
+  if (item.unconfirmed) info.append(element('small', 'Location not confirmed'));
   row.append(info, sourceLinks(item.sources, 'area', provisional));
   return row;
 }
@@ -253,7 +254,7 @@ function climbRow(item, provisional = false, child) {
   const confidence = [...new Set(item.sources.map(s => s.confidence).filter(Boolean))];
   info.append(child ? childLink(item.name || 'Unnamed climb', child) : element('strong', item.name || 'Unnamed climb'));
   if (path.length) info.append(element('p', path.join(' › ')));
-  info.append(element('small', [item.kind, ...confidence.map(c => c + ' match')].filter(Boolean).join(' · ')));
+  info.append(element('small', [item.kind, ...confidence.map(c => c + ' match'), item.unconfirmed && 'location not confirmed'].filter(Boolean).join(' · ')));
   row.append(info, sourceLinks(item.sources, 'climb', provisional));
   return row;
 }
@@ -334,11 +335,18 @@ function render(data, browsing, trail) {
       results.append(element('small', 'Includes nearby places with the same name within 1 km from ' + data.nearby.join(', ') + '.'));
     }
     form.elements.region.value = data.name;
+  } else if (data.name) {
+    results.append(element('h2', data.name), sourceLinks(data.sources, 'area', data.provisional));
+  }
+  if (data.ambiguous) {
+    results.append(element('p', data.areas.length === 1
+      ? 'The guides did not return this region itself. This place has the same name.'
+      : 'Several places match this name. Pick one.'));
   }
   const children = childTrails(data, trail);
   if (data.areas.length) {
-    results.append(resultHeading(browsing ? 'Subareas' : 'Areas', data.areas.length, data.issues),
-      ...data.areas.map((area, i) => areaRow(area, !browsing, data.provisional, children.areas[i])));
+    results.append(resultHeading(data.name ? 'Subareas' : 'Areas', data.areas.length, data.issues),
+      ...data.areas.map((area, i) => areaRow(area, !data.name, data.provisional, children.areas[i])));
   }
   if (data.climbs.length) {
     results.append(resultHeading('Climbs', data.climbs.length, data.areas.length ? [] : data.issues),
@@ -346,7 +354,7 @@ function render(data, browsing, trail) {
   }
   if (!data.areas.length && !data.climbs.length) {
     results.append(resultHeading('Results', 0, data.issues),
-      element('p', browsing ? 'No direct subareas or climbs returned.' : 'No matches returned. Try a different name or clear a filter.'));
+      element('p', data.name ? 'No direct subareas or climbs returned.' : 'No matches returned. Try a different name or clear a filter.'));
   }
   if (data.otherAreas?.length) {
     results.append(element('h3', 'Other areas with this name'), ...data.otherAreas.map(area => areaRow(area, true, data.provisional)));
@@ -415,19 +423,18 @@ function notFound(text, href, label) {
 
 // Resolve a directory place to the cross-guide area with exactly its name.
 async function placeEntry(place, options) {
-  const query = '/search?' + new URLSearchParams({ region: place.name });
-  for (const url of [query + '&local=1', query]) {
-    const response = await fetch(url, options);
-    if (response.status !== 200) continue;
-    const { areas } = await response.json();
-    const exact = areas.filter(area => area.sources?.length && slug(area.name) === slug(place.name));
-    const score = area => mentionsSection(area.ancestors, place.section) ? 2
-      : Object.keys(directoryData).some(other => mentionsSection(area.ancestors, other)) ? 0 : 1;
-    // Prefer the section's area, then the one more guides agree on.
-    const [area] = exact.sort((a, b) => score(b) - score(a) || b.sources.length - a.sources.length);
-    if (area) return { name: area.name, seg: place.slug, params: areaParams(area) };
-  }
-  return null;
+  const response = await fetch('/search?' + new URLSearchParams({ region: place.name, choices: '1' }), options);
+  if (response.status !== 200) return null;
+  const { areas } = await response.json();
+  const exact = areas.filter(area => area.sources?.length && slug(area.name) === slug(place.name));
+  // Guides can file one place under different continents, so consider every source's path.
+  const paths = area => [...area.ancestors, ...area.sources.flatMap(source => source.ancestors ?? [])];
+  const score = area => mentionsSection(paths(area), place.section) ? 2
+    : Object.keys(directoryData).some(other => mentionsSection(paths(area), other)) ? 0 : 1;
+  // Prefer the section's area, then the one more guides agree on. A namesake known to be in another
+  // section is not the place when the guides did not return the place itself.
+  const [area] = exact.filter(area => area.resolved || score(area)).sort((a, b) => score(b) - score(a) || b.sources.length - a.sources.length);
+  return area ? { name: area.name, seg: place.slug, params: areaParams(area) } : null;
 }
 
 async function listingEntry(parent, segment, options) {

@@ -5,6 +5,7 @@ import { KayaCatalogueAdapter } from '@dofek/climbing-catalogue/kaya';
 import { VerticalLifeCatalogueAdapter } from '@dofek/climbing-catalogue/vertical-life';
 import { TheCragCatalogueAdapter, TheCragApiCatalogueAdapter } from '@dofek/climbing-catalogue/thecrag';
 
+const answerLifetime = 24 * 60 * 60 * 1000;
 export const areaProviders = ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag'];
 
 export function validAreaId(provider, id) {
@@ -38,7 +39,6 @@ export async function until(signal, action, deferAbort = false) {
 
 export function createNativeAdapter(provider, transport, key, signedIn) {
   const metadata = {};
-  const paths = new Map();
 
   async function mountainProject(url, init) {
     const response = await transport(url, init);
@@ -46,11 +46,6 @@ export function createNativeAdapter(provider, transport, key, signedIn) {
     const data = await response.json();
     if (Array.isArray(data.hits)) {
       data.hits = data.hits.filter(({ _source: hit }) => hit.title?.trim());
-      for (const { _source: hit } of data.hits) {
-        if (hit.type === 'Route' && typeof hit.breadcrumbs === 'string') {
-          paths.set(hit.url, hit.breadcrumbs.split(' > ').filter(Boolean));
-        }
-      }
     } else {
       if (data.parent?.id === 0) data.parent = null;
       const count = data.children.length;
@@ -83,7 +78,7 @@ export function createNativeAdapter(provider, transport, key, signedIn) {
   const adapter = provider === 'thecrag'
     ? (key ? factories['thecrag-api']() : factories['thecrag-web']())
     : factories[provider]();
-  return { adapter, metadata, paths };
+  return { adapter, metadata };
 }
 
 function listingArea(provider, result, metadata) {
@@ -117,6 +112,21 @@ export class ShadowGuides {
     this.store = store;
     this.inFlight = new Map();
     this.backoff = new Map();
+    this.answers = new Map();
+  }
+
+  // A guide's own answer to a search. Saved rows cannot stand in for it: they do not show whether
+  // the guide returned every namesake, and miss places it filed under another spelling.
+  // Copies keep one request from changing what later requests see.
+  remember(id, value) {
+    this.answers.delete(id);
+    if (this.answers.size >= 512) this.answers.delete(this.answers.keys().next().value);
+    this.answers.set(id, { time: Date.now(), value: structuredClone(value) });
+  }
+
+  recall(id) {
+    const answer = this.answers.get(id);
+    if (answer && Date.now() - answer.time < answerLifetime) return structuredClone(answer.value);
   }
 
   sharedLoad(id, action) {
@@ -144,23 +154,14 @@ export class ShadowGuides {
 
   async native(provider, operation, args, signal, key, signedIn) {
     const transport = (url, init) => this.request(url, { ...init, signal });
-    const { adapter, metadata, paths } = createNativeAdapter(provider, transport, key, signedIn);
+    const { adapter, metadata } = createNativeAdapter(provider, transport, key, signedIn);
     try {
       // Give KAYA one event-loop turn to surface completed pages after cancellation.
       const result = await until(signal, () => adapter[operation](...args), provider === 'kaya' && operation === 'getAreaRoutes');
-      if (operation === 'search' && paths.size) {
-        for (const candidate of result.candidates) {
-          const names = paths.get(candidate.url);
-          if (names?.length > 1 && candidate.locations.length === 1 && candidate.locations[0].name === names.at(-1)) {
-            candidate.locations.unshift(...names.slice(0, -1).map(name =>
-              ({ name, scope: 'area', externalId: null, coordinates: null })));
-          }
-        }
-      }
       if (operation === 'getAreaRoutes' && (result.searchArea?.externalId !== args[0] || result.searchArea.scope !== 'area')) {
         throw new Error('Unexpected provider area identity.');
       }
-      if (metadata.skippedUnnamed && result.childAreas) result.childAreas.complete = false;
+      if (metadata.skippedUnnamed && result.childAreas) Object.assign(result.childAreas, { complete: false, coverage: 'truncated' });
       // KAYA returns its completed pages when a later page is cut off.
       if (provider === 'kaya' && operation === 'getAreaRoutes' && signal.aborted) metadata.truncated = true;
       return { result, metadata };
@@ -184,7 +185,9 @@ export class ShadowGuides {
     return result;
   }
 
-  adapters({ key, localOnly, browsing, qualifies, refresh, signal, observe, report, signedIn }) {
+  // `browsing` enables the 5 s per-call timeout so region/browse listings fit within the 12 s request deadline.
+  // `reuseAnswers` lets an area search repeat a guide's remembered answer.
+  adapters({ key, localOnly, browsing, reuseAnswers, qualifies, refresh, signal, observe, report, signedIn }) {
     const store = this.store;
     return ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag-web', ...(key ? ['thecrag-api'] : [])].flatMap(adapterId => {
       const provider = adapterId.startsWith('thecrag-') ? 'thecrag' : adapterId;
@@ -230,7 +233,9 @@ export class ShadowGuides {
           const exact = item => item.exact && qualifies(provider, kind, item.payload);
           const hasExact = local.some(exact);
           const freshExact = fresh.some(exact);
-          const loadShared = () => this.sharedLoad(JSON.stringify([provider, operation, term]), async () => {
+          const id = JSON.stringify([provider, operation, term]);
+          const reusable = reuseAnswers && operation === 'searchAreas';
+          const loadShared = () => this.sharedLoad(id, async () => {
             let loadArgs = args;
             if (listing && provider === 'mountain-project') {
               const trusted = await database(() => store.area(provider, term));
@@ -238,6 +243,9 @@ export class ShadowGuides {
               loadArgs = [term, { ...args[1], expectedChildAreasCount: trusted?.childAreasCount ?? undefined }];
             }
             const value = await this.native(adapterId, operation, loadArgs, AbortSignal.timeout(browsing ? 5000 : 12000));
+            // OpenBeta reports a query error as an empty, truncated answer.
+            const answered = reusable && !value.metadata.denied && (value.result.coverage !== 'truncated' || value.result.areas.length);
+            if (answered) this.remember(id, value);
             await database(() => listing
               ? this.saveListing(provider, term, value)
               : store.saveSearch(provider, kind, value.result[field]));
@@ -258,12 +266,14 @@ export class ShadowGuides {
           }
 
           try {
-            const { result, metadata } = await until(signal, loadShared);
-            status = metadata.denied ? 'denied' : providerStatus(result, listing);
+            const remembered = reusable && !refresh && this.recall(id);
+            const { result, metadata } = remembered || await until(signal, loadShared);
+            status = remembered ? 'local' : metadata.denied ? 'denied' : providerStatus(result, listing);
             observe(provider, operation, result, metadata, status);
             if (listing || !fresh.length) return result;
             const items = uniqueById([...fresh.map(item => item.payload), ...result[field]]);
-            return { [field]: items, complete: result.complete && items.length === result[field].length };
+            if (items.length === result[field].length) return result;
+            return { [field]: items, complete: false, coverage: result.coverage === 'truncated' ? 'truncated' : 'unverified' };
           } catch (error) {
             if (error.denied) status = 'denied';
             if (signal.aborted || !(listing ? cached : local.length)) throw error;
@@ -296,7 +306,7 @@ export class ShadowGuides {
           // A conflicting link only downgrades coverage for this caller.
           if (provider === 'mountain-project' && expected !== undefined && children?.complete &&
               expected !== children.areas.length) {
-            return { ...result, childAreas: { ...children, complete: false } };
+            return { ...result, childAreas: { ...children, complete: false, coverage: 'truncated' } };
           }
           return result;
         };

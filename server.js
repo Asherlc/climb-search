@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { ClimbingCatalogue } from '@dofek/climbing-catalogue/catalogue';
 import { catalogueAreasAreNearby, normalizeCatalogueName } from '@dofek/climbing-catalogue/matching';
+import { catalogueRegionPlacement } from '@dofek/climbing-catalogue/regions';
 import { signInToTheCrag } from '@dofek/climbing-catalogue/thecrag';
 import { detailTarget, readDetail } from './detail.js';
 import { ShadowStore } from './shadow-store.js';
@@ -16,11 +17,17 @@ const assets = new Map([
   ['/directory.json', 'application/json', 'directory.json'],
 ].map(([path, type, file]) => [path, { type, content: readFileSync(new URL(file, import.meta.url)) }]));
 
+function selectedIds(params, provider) {
+  const sourceId = params.get('source') || (params.has('id') ? 'mountain-project' : '');
+  const id = params.get('id');
+  return [...new Set([...(provider === sourceId && id ? [id] : []), ...params.getAll(provider)])];
+}
+
 function areaRow({ area, sources }) {
   return {
     name: area.name, ancestors: area.ancestors,
     sources: sources.map(({ attribution, adapterId, area }) => ({
-      ...attribution, adapterId, childAreasCount: area.childAreasCount,
+      ...attribution, adapterId, ancestors: area.ancestors, childAreasCount: area.childAreasCount,
     })),
   };
 }
@@ -35,19 +42,26 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const mountainAreas = new Map();
   const labels = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', 'eight-a': '8a.nu', 'thecrag-web': 'theCrag website', 'thecrag-api': 'theCrag API' };
   const contexts = new Map();
+  const regionOnly = !browsing && !name && !area && Boolean(region);
 
   const matches = (labels, term) => labels.some(label => normalizeCatalogueName(label).includes(normalizeCatalogueName(term)));
-  const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
+  const matchesArea = labels => !area || matches(labels, area);
+  const placement = sources => region ? catalogueRegionPlacement({ sources }, region) : 'inside';
   const sourceId = params.get('source') || (params.has('id') ? 'mountain-project' : '');
   const id = params.get('id');
-  const selectedId = provider => provider === sourceId ? id : params.get(provider);
+  const ids = provider => selectedIds(params, provider);
 
   const adapters = guides.adapters({
-    signal, key, browsing, localOnly, signedIn,
+    signal, key, browsing: browsing || regionOnly, reuseAnswers: regionOnly, localOnly, signedIn,
     qualifies(provider, kind, item) {
-      if (kind === 'climb') return item.setting !== 'indoor' && matchesClimb(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name));
-      if (browsing) return item.externalId === selectedId(provider);
-      return !area || !region || matches(item.ancestors, region);
+      if (kind === 'climb') {
+        return item.setting !== 'indoor' && matchesArea(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name)) &&
+          placement([{ attribution: { providerId: provider }, climb: item }]) === 'inside';
+      }
+      if (browsing) return ids(provider).includes(item.externalId);
+      // Saved rows cannot show whether they hold every place with this name, so they never answer alone.
+      if (regionOnly) return false;
+      return placement([{ attribution: { providerId: provider }, area: item }]) === 'inside';
     },
     refresh: params.get('refresh') === '1',
     report: status => providerStatuses.push(status),
@@ -71,29 +85,30 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     }));
     if (!rows.length) return [];
     const labels = rows.flatMap(s => s.areas);
-    if (!browsing && !matchesClimb(labels)) return [];
-    return [{ name: climb.name, kind: climb.kind, sources: rows }];
+    // Region contents come from the resolved region's listing and may not repeat the region name.
+    const place = browsing || regionOnly ? 'inside' : placement(outdoor);
+    if (place === 'outside' || (!browsing && !regionOnly && !matchesArea(labels))) return [];
+    return [{ name: climb.name, kind: climb.kind, sources: rows, unconfirmed: place === 'unlocated' }];
   }
 
   if (browsing) {
     let label = params.get('label')?.trim();
     // Directory links carry each guide's native area ID.
-    const selected = adapters.flatMap(({ providerId, adapterId = providerId }) => {
-      const externalId = selectedId(providerId);
-      if (!externalId) return [];
-      const attribution = { providerId, externalId };
-      const area = { externalId };
-      const rawCount = providerId === 'mountain-project' ? params.get('mp-child-count') : null;
-      if (rawCount !== null) area.childAreasCount = Number(rawCount);
-      if (providerId === 'mountain-project') {
-        if (childAreasCount !== undefined) area.childAreasCount = childAreasCount;
-        attribution.sourceLabel = 'Mountain Project';
-        attribution.url = 'https://www.mountainproject.com/area/' + externalId;
-      } else if (providerId === 'thecrag') {
-        attribution.url = 'https://www.thecrag.com/en/climbing/world/area/' + externalId;
-      }
-      return [{ area, attribution, adapterId }];
-    });
+    const selected = adapters.flatMap(({ providerId, adapterId = providerId }) =>
+      ids(providerId).map((externalId, index) => {
+        const attribution = { providerId, externalId };
+        const area = { externalId };
+        const rawCount = providerId === 'mountain-project' && index === 0 ? params.get('mp-child-count') : null;
+        if (rawCount !== null) area.childAreasCount = Number(rawCount);
+        if (providerId === 'mountain-project') {
+          if (childAreasCount !== undefined && index === 0) area.childAreasCount = childAreasCount;
+          attribution.sourceLabel = 'Mountain Project';
+          attribution.url = 'https://www.mountainproject.com/area/' + externalId;
+        } else if (providerId === 'thecrag') {
+          attribution.url = 'https://www.thecrag.com/en/climbing/world/area/' + externalId;
+        }
+        return { area, attribution, adapterId };
+      }));
     // Older bookmarks only carry the Mountain Project ID. Reuse the response
     // when the catalogue loads the combined listing.
     let initial;
@@ -150,10 +165,38 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     const page = await catalogue.searchClimbs(name);
     result.climbs = page.climbs.flatMap(climbRow);
     issues.push(...page.issues);
+  } else if (regionOnly) {
+    const found = await catalogue.searchRegions(region);
+    issues.push(...found.issues);
+    // Place pages ask for the choices alone, then browse the one they need.
+    const choicesOnly = params.get('choices') === '1';
+    if (found.regions.length === 1 && found.regions[0].resolved && !choicesOnly) {
+      const [match] = found.regions;
+      const page = await catalogue.getAreaRoutes(match.region);
+      result.name = match.region.area.name;
+      result.sources = areaRow(match.region).sources;
+      result.areas = page.childAreas.map(areaRow);
+      result.climbs = page.climbs.flatMap(climbRow);
+      issues.push(...page.issues);
+    } else if (found.regions.length) {
+      result.ambiguous = true;
+      result.areas = found.regions.map(entry => {
+        const row = areaRow(entry.region);
+        const usState = entry.region.sources.some(s => s.area.regionKind === 'us-state');
+        const longest = entry.region.sources
+          .map(s => s.area.ancestors)
+          .reduce((a, b) => b.length > a.length ? b : a, []);
+        row.ancestors = usState ? ['United States'] : longest;
+        row.resolved = entry.resolved;
+        return row;
+      });
+    }
   } else {
-    const page = await catalogue.searchAreas(area || region);
-    result.areas = page.areas.filter(item => !area || !region ||
-      item.sources.some(s => matches(s.area.ancestors, region))).map(areaRow);
+    const page = await catalogue.searchAreas(area);
+    result.areas = page.areas.flatMap(item => {
+      const place = placement(item.sources);
+      return place === 'outside' ? [] : [{ ...areaRow(item), unconfirmed: place === 'unlocated' }];
+    });
     issues.push(...page.issues);
   }
 
@@ -175,10 +218,12 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     ...issue, sourceLabel: labels[issue.adapterId] ?? 'theCrag website',
   } : { ...issue, sourceLabel: issue.sourceLabel ?? labels[issue.providerId] });
   if (!key) result.issues.push({ providerId: 'thecrag', adapterId: 'thecrag-api', sourceLabel: 'theCrag API', status: 'key-required' });
-  const term = normalizeCatalogueName(name || area || region || '');
-  const rank = item => normalizeCatalogueName(item.name || '') === term ? 1 : 0;
-  for (const list of [result.areas, result.climbs]) {
-    list.sort((a, b) => rank(b) - rank(a) || (a.name || '').localeCompare(b.name || ''));
+  if (!result.ambiguous) {
+    const term = normalizeCatalogueName(name || area || region || '');
+    const rank = item => normalizeCatalogueName(item.name || '') === term ? 1 : 0;
+    for (const list of [result.areas, result.climbs]) {
+      list.sort((a, b) => Boolean(a.unconfirmed) - Boolean(b.unconfirmed) || rank(b) - rank(a) || (a.name || '').localeCompare(b.name || ''));
+    }
   }
   return result;
 }
@@ -286,7 +331,8 @@ export function createApp(request = fetch, options = {}) {
       if (!validAreaId(sourceId, id) ||
           (rawChildAreasCount !== null && (!hasProject ||
             !/^\d+$/.test(rawChildAreasCount) || !Number.isSafeInteger(childAreasCount))) ||
-          areaProviders.some(a => params.has(a) && !validAreaId(a, params.get(a))) ||
+          areaProviders.some(a => selectedIds(params, a).length > 10 ||
+            selectedIds(params, a).some(value => !validAreaId(a, value))) ||
           params.get('label')?.length > 200) return res.writeHead(400).end('Invalid area.');
     } else if (!(name || area || region) || [name, area, region].some(value =>
       value.length > 120 || (value && !normalizeCatalogueName(value)))) {
@@ -294,6 +340,10 @@ export function createApp(request = fetch, options = {}) {
     }
     const localOnly = params.get('local') === '1';
     if (localOnly && !store) return res.writeHead(204).end();
+    // A partial local cache cannot tell a region from its namesakes, so a provisional preview could be wrong.
+    const browsing = path === '/browse';
+    const regionOnly = path === '/search' && !name && !area && Boolean(region);
+    if (localOnly && regionOnly) return res.writeHead(204).end();
     const controller = new AbortController();
     res.on('close', () => controller.abort());
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
@@ -301,7 +351,7 @@ export function createApp(request = fetch, options = {}) {
       const options = { signal, key, signedIn: session?.signedIn, localOnly };
       const results = target
         ? await readDetail(guides, target, { ...options, refresh: params.get('refresh') === '1' })
-        : await lookup(params, guides, { ...options, browsing: path === '/browse', childAreasCount });
+        : await lookup(params, guides, { ...options, browsing, childAreasCount });
       if (!results) return res.writeHead(204).end();
       if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(results));
     } catch {

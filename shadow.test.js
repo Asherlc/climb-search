@@ -197,7 +197,7 @@ test('warm and restart restore adapter entities and directory metadata with live
   assert.deepEqual(ids(repeated), ids(crawled));
   assert.equal(fixture.projectCalls(), afterSearch);
   assert.equal(status(repeated, 'mountain-project', 'search'), 'local');
-  assert.ok(repeated.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'incomplete'));
+  assert.ok(!repeated.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'incomplete'));
   assert.ok(repeated.providerStatuses.every(item => Number.isInteger(item.durationMs) && item.durationMs >= 0));
   assert.deepEqual(ids(await restarted.get(search(climbName, '&region=California&area=example-wall'))), ['123', '790', '791']);
   assert.equal(fixture.projectCalls(), afterSearch);
@@ -503,6 +503,161 @@ test('public detail rows reuse by provider, kind and ID; refresh replaces confir
     { provider: 'mountain-project', kind: 'climb', native_id: '123' },
     { provider: 'openbeta', kind: 'climb', native_id: '123' },
   ]);
+});
+
+test('region search ignores a cached nested namesake and local preview is disabled', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  const mpState = { id: 105708959, title: 'California', is_leaf: false, sections: [], access_notes: [],
+    route_type_counts: { total: 0 }, child_areas_count: 1, breadcrumbs: '',
+    children: [{ type: 'Area', id: 105833388, title: 'Yosemite National Park', child_areas_count: 0 }] };
+  const fixture = simulatedGuides(async (url) => {
+    if (url.pathname.includes('/api/v2/areas/105708959')) return Response.json(mpState);
+    if (url.pathname.includes('/api/v2/areas/107334816')) return Response.json({
+      id: 107334816, title: 'California', is_leaf: true, sections: [], access_notes: [],
+      route_type_counts: { total: 0 }, child_areas_count: 0, breadcrumbs: 'International > United Kingdom > Wales',
+      children: [],
+    });
+    if (url.searchParams.get('q')) return Response.json({ total: { value: 2, relation: 'eq' }, hits: [
+      { _source: { id: 'areas.107334816', type: 'Area', title: 'California',
+        breadcrumbs: 'International > United Kingdom > Wales', url: 'https://www.mountainproject.com/area/107334816/california', location: [-4, 53] } },
+      { _source: { id: 'areas.105708959', type: 'Area', title: 'California',
+        breadcrumbs: '', url: 'https://www.mountainproject.com/area/105708959/california', location: [-120, 37] } },
+    ] });
+    return Response.json({ total: { value: 0, relation: 'eq' }, hits: [] });
+  }, () => Response.json({ data: [] }), () => Response.json({ data: { webSearchForLocation: [] } }));
+  const app = await serve(store, fixture.request);
+  t.after(() => app.close());
+
+  // Seed a cached Mountain Project row for the Wales namesake.
+  await store.saveSearch('mountain-project', 'area', [{
+    externalId: '107334816', scope: 'area', name: 'California', coordinates: null,
+    ancestors: ['International', 'United Kingdom', 'Wales'], childAreasCount: 0,
+  }]);
+
+  // Region-only local preview must be disabled (cannot distinguish namesakes safely).
+  const local = await app.response('/search?region=California&local=1');
+  assert.equal(local.status, 204);
+
+  // A live region search must still ask Mountain Project for the actual state and return its children.
+  const data = await app.get('/search?region=California');
+  assert.equal(data.name, 'California');
+  assert.ok(data.areas.some(a => a.name === 'Yosemite National Park'));
+  assert.ok(!data.areas.some(a => a.name === 'California'));
+  // The search endpoint was called (not blocked by the cached nested namesake).
+  assert.ok(fixture.calls.some(call => call.host === 'www.mountainproject.com' && call.path.includes('/api/v2/search')));
+});
+
+test('a cached Georgia state does not hide Georgia the country', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  let down = false;
+  const fixture = simulatedGuides(async (url) => {
+    if (down) return new Response(null, { status: 503 });
+    if (url.pathname.includes('/api/v2/areas/')) return Response.json({
+      id: 106554674, title: 'Georgia', is_leaf: false, sections: [], access_notes: [],
+      route_type_counts: { total: 0 }, child_areas_count: 1, breadcrumbs: '',
+      children: [{ type: 'Area', id: 106554675, title: 'Example Wall', child_areas_count: 0 }],
+    });
+    if (url.searchParams.get('q') === 'Georgia') return Response.json({ total: { value: 2, relation: 'eq' }, hits: [
+      { _source: { id: 'areas.106554674', type: 'Area', title: 'Georgia', breadcrumbs: '',
+        url: 'https://www.mountainproject.com/area/106554674/georgia', location: [-83, 32] } },
+      { _source: { id: 'areas.125577223', type: 'Area', title: 'Georgia', breadcrumbs: 'International > Asia',
+        url: 'https://www.mountainproject.com/area/125577223/georgia', location: [43, 42] } },
+    ] });
+    return Response.json({ total: { value: 0, relation: 'eq' }, hits: [] });
+  });
+  const app = await serve(store, fixture.request);
+  t.after(() => app.close());
+
+  // Only the US state of Georgia is cached.
+  await store.saveSearch('mountain-project', 'area', [{
+    externalId: '106554674', scope: 'area', name: 'Georgia', coordinates: null,
+    ancestors: ['USA'], childAreasCount: 1,
+  }]);
+
+  const data = await app.get('/search?region=Georgia');
+  assert.ok(fixture.calls.some(call => call.host === 'www.mountainproject.com' && call.path.includes('/api/v2/search')));
+  assert.equal(data.ambiguous, true);
+  assert.deepEqual(data.areas.map(a => a.sources.map(s => s.externalId)), [['106554674'], ['125577223']]);
+
+  // A repeat needs no guide to answer the area search again.
+  const areaSearches = () => fixture.calls.filter(call => call.path.includes('/api/v2/search')).length;
+  const asked = areaSearches();
+  const repeat = await app.get('/search?region=Georgia');
+  assert.equal(areaSearches(), asked);
+  assert.deepEqual(repeat.areas, data.areas);
+  assert.equal(repeat.providerStatuses.find(item => item.providerId === 'mountain-project').status, 'local');
+
+  await app.get('/search?region=Georgia&refresh=1');
+  assert.equal(areaSearches(), asked + 1);
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 });
+  await app.get('/search?region=Georgia');
+  assert.equal(areaSearches(), asked + 2);
+  t.mock.timers.reset();
+
+  // Saved places still answer when the guide is down.
+  down = true;
+  const saved = await app.get('/search?region=Georgia&refresh=1');
+  assert.deepEqual(saved.areas.map(a => a.sources.map(s => s.externalId)), [['106554674'], ['125577223']]);
+  assert.ok(saved.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'stale'));
+
+  // Opening the state saves its listing, which must not lose the saved state label.
+  down = false;
+  await app.get('/browse?id=106554674');
+  down = true;
+  const reopened = await app.get('/search?region=Georgia&refresh=1');
+  assert.deepEqual(reopened.areas.map(a => a.ancestors), [['United States'], ['International', 'Asia']]);
+});
+
+test('a guide answer is reused whole, unchanged, and only after a success', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  let status = 503;
+  const laos = { _source: { id: 'areas.200', type: 'Area', title: "Lao People's Democratic Republic",
+    breadcrumbs: 'International > Asia', url: 'https://www.mountainproject.com/area/200/laos', location: [102, 18] } };
+  const fixture = simulatedGuides(() => status === 200 ? projectSearch([laos]) : new Response(null, { status }),
+    () => new Response(null, { status: 403 }));
+  let queryError = true;
+  const guides = new ShadowGuides((url, init) => queryError && new URL(url).host === 'api.openbeta.io'
+    ? Response.json({ data: { areas: [] }, errors: [{ message: 'Unavailable' }] }) : fixture.request(url, init), store);
+  const search = async (provider, options) => {
+    const adapter = guides.adapters({ signal: AbortSignal.timeout(5000), browsing: true, reuseAnswers: true,
+      qualifies: () => false, observe() {}, report() {}, ...options }).find(item => item.providerId === provider);
+    return adapter.searchAreas('Laos');
+  };
+  const asked = host => fixture.calls.filter(call => call.host === host).length;
+
+  await assert.rejects(search('mountain-project'));
+  await assert.rejects(search('thecrag'));
+  await search('openbeta');
+  assert.equal(guides.answers.size, 0);
+  queryError = false;
+  await search('openbeta');
+  assert.equal(guides.answers.size, 1);
+
+  // The failure was not remembered: once its short backoff ends, the guide is asked again.
+  guides.backoff.clear();
+  status = 200;
+  const first = await search('mountain-project');
+  assert.equal(asked('www.mountainproject.com'), 2);
+  const expected = structuredClone(first);
+  first.areas[0].name = 'Changed by a request';
+
+  // Saved rows are found by name, so they cannot return this spelling for "Laos".
+  assert.deepEqual(await store.search('mountain-project', 'area', 'Laos'), []);
+  const second = await search('mountain-project');
+  assert.deepEqual(second, expected);
+  second.areas.length = 0;
+  assert.deepEqual(await search('mountain-project'), expected);
+  assert.equal(asked('www.mountainproject.com'), 2);
+
+  // Other searches keep asking the guide.
+  await search('mountain-project', { reuseAnswers: false });
+  assert.equal(asked('www.mountainproject.com'), 3);
+
+  // Keyed theCrag requests never touch remembered answers.
+  await assert.rejects(guides.adapters({ signal: AbortSignal.timeout(5000), key: 'example', browsing: true, reuseAnswers: true,
+    qualifies: () => false, observe() {}, report() {} }).find(item => item.adapterId === 'thecrag-api').searchAreas('Laos'));
+  assert.equal(guides.answers.size, 2);
 });
 
 test('a partial detail refresh does not overwrite a confirmed public shadow row', { skip: !databaseUrl }, async t => {
