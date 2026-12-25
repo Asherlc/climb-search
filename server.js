@@ -11,6 +11,7 @@ const assets = new Map([
   ['/', 'text/html', 'index.html'],
   ['/style.css', 'text/css', 'style.css'],
   ['/search.js', 'text/javascript', 'search.js'],
+  ['/paths.js', 'text/javascript', 'paths.js'],
   ['/valley.svg', 'image/svg+xml', 'valley.svg'],
   ['/directory.json', 'application/json', 'directory.json'],
 ].map(([path, type, file]) => [path, { type, content: readFileSync(new URL(file, import.meta.url)) }]));
@@ -25,7 +26,7 @@ function areaRow({ area, sources }) {
   return {
     name: area.name, ancestors: area.ancestors,
     sources: sources.map(({ attribution, adapterId, area }) => ({
-      ...attribution, adapterId, childAreasCount: area.childAreasCount,
+      ...attribution, adapterId, ancestors: area.ancestors, childAreasCount: area.childAreasCount,
     })),
   };
 }
@@ -61,6 +62,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     report: status => providerStatuses.push(status),
     observe(provider, operation, found, metadata, status) {
       if (status === 'stale') issues.push({ providerId: provider, status: 'stale' });
+      if (operation === 'getAreaRoutes' && metadata?.truncated) issues.push({ providerId: provider, status: 'truncated' });
       const area = found?.searchArea;
       if (area?.context) contexts.set(provider + ':' + area.externalId, area.context);
       if (provider === 'mountain-project' && operation === 'getAreaRoutes' && found?.searchArea.name) {
@@ -160,7 +162,9 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   } else if (regionOnly) {
     const found = await catalogue.searchRegions(region);
     issues.push(...found.issues);
-    if (found.regions.length === 1) {
+    // Place pages ask for the choices alone, then browse the one they need.
+    const choicesOnly = params.get('choices') === '1';
+    if (found.regions.length === 1 && !choicesOnly) {
       const [match] = found.regions;
       const page = await catalogue.getAreaRoutes(match.region);
       result.name = match.region.area.name;
@@ -168,7 +172,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
       result.areas = page.childAreas.map(areaRow);
       result.climbs = page.climbs.flatMap(climbRow);
       issues.push(...page.issues);
-    } else if (found.regions.length > 1) {
+    } else if (found.regions.length) {
       result.ambiguous = true;
       result.areas = found.regions.map(entry => {
         const row = areaRow(entry.region);
@@ -286,7 +290,11 @@ export function createApp(request = fetch, options = {}) {
     if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
     const asset = assets.get(path);
     if (asset) return res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' }).end(asset.content);
-    if (path !== '/search' && path !== '/browse' && path !== '/detail') return res.writeHead(404).end();
+    if (path !== '/search' && path !== '/browse' && path !== '/detail') {
+      if (path.includes('.')) return res.writeHead(404).end();
+      const page = assets.get('/');
+      return res.writeHead(200, { 'Content-Type': page.type + '; charset=utf-8' }).end(page.content);
+    }
 
     res.setHeader('Cache-Control', 'no-store');
     const session = sessions.get(token);

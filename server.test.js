@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createApp } from './server.js';
 import { validAreaId } from './shadow-guides.js';
@@ -347,7 +348,25 @@ test('invalid queries never contact providers and local files are not served', a
     assert.equal((await get('/search?' + query)).status, 400);
   }
   assert.equal((await get('/server.js')).status, 404);
+  assert.equal((await get('/foo.txt')).status, 404);
   assert.equal((await get('/session', { method: 'POST' })).status, 405);
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('name paths serve the app shell and paths.js serves JavaScript', async t => {
+  const request = t.mock.fn();
+  const get = await start(t, request);
+  const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+  for (const path of ['/north-america', '/north-america/united-states/california', '/north-america/united-states/california/yosemite-valley/half-dome/snake-dike']) {
+    const response = await get(path);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/html/);
+    assert.equal(await response.text(), html);
+  }
+  const script = await get('/paths.js');
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get('content-type'), /^text\/javascript/);
+  assert.match(await script.text(), /export function slug/);
   assert.equal(request.mock.callCount(), 0);
 });
 
@@ -636,6 +655,12 @@ test('region search resolves a US state by contents and keeps wrong-place names 
   // climb from region contents kept even if its location labels don't contain "California"
   assert.ok(data.climbs.some(c => c.name === 'Valley Route'));
   assert.ok(data.climbs.some(c => c.name === 'State Line Route'));
+
+  // Place pages need the region itself, not its contents, to link to it.
+  const choices = await (await get('/search?region=California&choices=1')).json();
+  assert.deepEqual(choices.areas.map(a => [a.name, a.ancestors]), [['California', ['United States']]]);
+  assert.ok(choices.areas[0].sources.every(source => source.externalId && Array.isArray(source.ancestors)));
+  assert.ok(!choices.providerStatuses.some(item => item.operation === 'getAreaRoutes'));
 });
 
 test('ambiguous region search returns distinguishing ancestors', async t => {

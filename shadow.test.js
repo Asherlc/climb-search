@@ -131,6 +131,7 @@ test('KAYA keeps page one when page two aborts and bounds a hanging provider', {
   assert.equal(calls, 2);
   assert.equal(outcome.result.candidates.length, 25);
   assert.equal(outcome.result.complete, false);
+  assert.equal(outcome.metadata.truncated, true);
 
   const hangingController = new AbortController();
   const hangingGuides = new ShadowGuides(() => new Promise(() => {}), {});
@@ -583,6 +584,13 @@ test('a cached Georgia state does not hide Georgia the country', { skip: !databa
   const saved = await app.get('/search?region=Georgia');
   assert.deepEqual(saved.areas.map(a => a.sources.map(s => s.externalId)), [['106554674'], ['125577223']]);
   assert.ok(saved.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'stale'));
+
+  // Opening the state saves its listing, which must not lose the saved state label.
+  down = false;
+  await app.get('/browse?id=106554674');
+  down = true;
+  const reopened = await app.get('/search?region=Georgia');
+  assert.deepEqual(reopened.areas.map(a => a.ancestors), [['United States'], ['International', 'Asia']]);
 });
 
 test('a partial detail refresh does not overwrite a confirmed public shadow row', { skip: !databaseUrl }, async t => {

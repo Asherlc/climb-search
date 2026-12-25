@@ -161,6 +161,8 @@ export class ShadowGuides {
         throw new Error('Unexpected provider area identity.');
       }
       if (metadata.skippedUnnamed && result.childAreas) result.childAreas.complete = false;
+      // KAYA returns its completed pages when a later page is cut off.
+      if (provider === 'kaya' && operation === 'getAreaRoutes' && signal.aborted) metadata.truncated = true;
       return { result, metadata };
     } catch (error) {
       if (metadata.denied) throw Object.assign(new Error('Provider denied access.'), { denied: true });
@@ -169,8 +171,8 @@ export class ShadowGuides {
   }
 
   saveListing(provider, id, { result, metadata }) {
-    const { parent, skippedUnnamed } = metadata;
-    return this.store.saveListing(provider, id, result, { parent, skippedUnnamed }, listingArea(provider, result, metadata));
+    const { parent, skippedUnnamed, truncated } = metadata;
+    return this.store.saveListing(provider, id, result, { parent, skippedUnnamed, truncated }, listingArea(provider, result, metadata));
   }
 
   async warm(provider, id) {
