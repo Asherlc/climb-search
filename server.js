@@ -50,11 +50,11 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const ids = provider => selectedIds(params, provider);
 
   const adapters = guides.adapters({
-    signal, key, browsing: browsing || regionOnly, localOnly, signedIn,
+    signal, key, browsing: browsing || regionOnly, reuseAnswers: regionOnly, localOnly, signedIn,
     qualifies(provider, kind, item) {
       if (kind === 'climb') return item.setting !== 'indoor' && matchesClimb(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name));
       if (browsing) return ids(provider).includes(item.externalId);
-      // The cache cannot tell whether it holds every place with this name, so always ask the guides.
+      // Saved rows cannot show whether they hold every place with this name, so they never answer alone.
       if (regionOnly) return false;
       return !area || !region || matches(item.ancestors, region);
     },

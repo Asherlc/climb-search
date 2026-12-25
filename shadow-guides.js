@@ -5,6 +5,7 @@ import { KayaCatalogueAdapter } from '@dofek/climbing-catalogue/kaya';
 import { VerticalLifeCatalogueAdapter } from '@dofek/climbing-catalogue/vertical-life';
 import { TheCragCatalogueAdapter, TheCragApiCatalogueAdapter } from '@dofek/climbing-catalogue/thecrag';
 
+const answerLifetime = 24 * 60 * 60 * 1000;
 export const areaProviders = ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag'];
 
 export function validAreaId(provider, id) {
@@ -117,6 +118,21 @@ export class ShadowGuides {
     this.store = store;
     this.inFlight = new Map();
     this.backoff = new Map();
+    this.answers = new Map();
+  }
+
+  // A guide's own answer to a search. Saved rows cannot stand in for it: they do not show whether
+  // the guide returned every namesake, and miss places it filed under another spelling.
+  // Copies keep one request from changing what later requests see.
+  remember(id, value) {
+    this.answers.delete(id);
+    if (this.answers.size >= 512) this.answers.delete(this.answers.keys().next().value);
+    this.answers.set(id, { time: Date.now(), value: structuredClone(value) });
+  }
+
+  recall(id) {
+    const answer = this.answers.get(id);
+    if (answer && Date.now() - answer.time < answerLifetime) return structuredClone(answer.value);
   }
 
   sharedLoad(id, action) {
@@ -185,7 +201,8 @@ export class ShadowGuides {
   }
 
   // `browsing` enables the 5 s per-call timeout so region/browse listings fit within the 12 s request deadline.
-  adapters({ key, localOnly, browsing, qualifies, refresh, signal, observe, report, signedIn }) {
+  // `reuseAnswers` lets an area search repeat a guide's remembered answer.
+  adapters({ key, localOnly, browsing, reuseAnswers, qualifies, refresh, signal, observe, report, signedIn }) {
     const store = this.store;
     return ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag-web', ...(key ? ['thecrag-api'] : [])].flatMap(adapterId => {
       const provider = adapterId.startsWith('thecrag-') ? 'thecrag' : adapterId;
@@ -231,7 +248,9 @@ export class ShadowGuides {
           const exact = item => item.exact && qualifies(provider, kind, item.payload);
           const hasExact = local.some(exact);
           const freshExact = fresh.some(exact);
-          const loadShared = () => this.sharedLoad(JSON.stringify([provider, operation, term]), async () => {
+          const id = JSON.stringify([provider, operation, term]);
+          const reusable = reuseAnswers && operation === 'searchAreas';
+          const loadShared = () => this.sharedLoad(id, async () => {
             let loadArgs = args;
             if (listing && provider === 'mountain-project') {
               const trusted = await database(() => store.area(provider, term));
@@ -239,6 +258,7 @@ export class ShadowGuides {
               loadArgs = [term, { ...args[1], expectedChildAreasCount: trusted?.childAreasCount ?? undefined }];
             }
             const value = await this.native(adapterId, operation, loadArgs, AbortSignal.timeout(browsing ? 5000 : 12000));
+            if (reusable && !value.metadata.denied) this.remember(id, value);
             await database(() => listing
               ? this.saveListing(provider, term, value)
               : store.saveSearch(provider, kind, value.result[field]));
@@ -259,8 +279,9 @@ export class ShadowGuides {
           }
 
           try {
-            const { result, metadata } = await until(signal, loadShared);
-            status = metadata.denied ? 'denied' : providerStatus(result, listing);
+            const remembered = reusable && !refresh && this.recall(id);
+            const { result, metadata } = remembered || await until(signal, loadShared);
+            status = remembered ? 'local' : metadata.denied ? 'denied' : providerStatus(result, listing);
             observe(provider, operation, result, metadata, status);
             if (listing || !fresh.length) return result;
             const items = uniqueById([...fresh.map(item => item.payload), ...result[field]]);

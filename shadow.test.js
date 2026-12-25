@@ -579,9 +579,25 @@ test('a cached Georgia state does not hide Georgia the country', { skip: !databa
   assert.equal(data.ambiguous, true);
   assert.deepEqual(data.areas.map(a => a.sources.map(s => s.externalId)), [['106554674'], ['125577223']]);
 
+  // A repeat needs no guide to answer the area search again.
+  const areaSearches = () => fixture.calls.filter(call => call.path.includes('/api/v2/search')).length;
+  const asked = areaSearches();
+  const repeat = await app.get('/search?region=Georgia');
+  assert.equal(areaSearches(), asked);
+  assert.deepEqual(repeat.areas, data.areas);
+  assert.equal(repeat.providerStatuses.find(item => item.providerId === 'mountain-project').status, 'local');
+
+  await app.get('/search?region=Georgia&refresh=1');
+  assert.equal(areaSearches(), asked + 1);
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 24 * 60 * 60 * 1000 });
+  await app.get('/search?region=Georgia');
+  assert.equal(areaSearches(), asked + 2);
+  t.mock.timers.reset();
+
   // Saved places still answer when the guide is down.
   down = true;
-  const saved = await app.get('/search?region=Georgia');
+  const saved = await app.get('/search?region=Georgia&refresh=1');
   assert.deepEqual(saved.areas.map(a => a.sources.map(s => s.externalId)), [['106554674'], ['125577223']]);
   assert.ok(saved.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'stale'));
 
@@ -589,8 +605,53 @@ test('a cached Georgia state does not hide Georgia the country', { skip: !databa
   down = false;
   await app.get('/browse?id=106554674');
   down = true;
-  const reopened = await app.get('/search?region=Georgia');
+  const reopened = await app.get('/search?region=Georgia&refresh=1');
   assert.deepEqual(reopened.areas.map(a => a.ancestors), [['United States'], ['International', 'Asia']]);
+});
+
+test('a guide answer is reused whole, unchanged, and only after a success', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  let status = 503;
+  const laos = { _source: { id: 'areas.200', type: 'Area', title: "Lao People's Democratic Republic",
+    breadcrumbs: 'International > Asia', url: 'https://www.mountainproject.com/area/200/laos', location: [102, 18] } };
+  const fixture = simulatedGuides(() => status === 200 ? projectSearch([laos]) : new Response(null, { status }),
+    () => new Response(null, { status: 403 }));
+  const guides = new ShadowGuides(fixture.request, store);
+  const search = async (provider, options) => {
+    const adapter = guides.adapters({ signal: AbortSignal.timeout(5000), browsing: true, reuseAnswers: true,
+      qualifies: () => false, observe() {}, report() {}, ...options }).find(item => item.providerId === provider);
+    return adapter.searchAreas('Laos');
+  };
+  const asked = host => fixture.calls.filter(call => call.host === host).length;
+
+  await assert.rejects(search('mountain-project'));
+  await assert.rejects(search('thecrag'));
+  assert.equal(guides.answers.size, 0);
+
+  // The failure was not remembered: once its short backoff ends, the guide is asked again.
+  guides.backoff.clear();
+  status = 200;
+  const first = await search('mountain-project');
+  assert.equal(asked('www.mountainproject.com'), 2);
+  const expected = structuredClone(first);
+  first.areas[0].name = 'Changed by a request';
+
+  // Saved rows are found by name, so they cannot return this spelling for "Laos".
+  assert.deepEqual(await store.search('mountain-project', 'area', 'Laos'), []);
+  const second = await search('mountain-project');
+  assert.deepEqual(second, expected);
+  second.areas.length = 0;
+  assert.deepEqual(await search('mountain-project'), expected);
+  assert.equal(asked('www.mountainproject.com'), 2);
+
+  // Other searches keep asking the guide.
+  await search('mountain-project', { reuseAnswers: false });
+  assert.equal(asked('www.mountainproject.com'), 3);
+
+  // Keyed theCrag requests never touch remembered answers.
+  await assert.rejects(guides.adapters({ signal: AbortSignal.timeout(5000), key: 'example', browsing: true, reuseAnswers: true,
+    qualifies: () => false, observe() {}, report() {} }).find(item => item.adapterId === 'thecrag-api').searchAreas('Laos'));
+  assert.equal(guides.answers.size, 1);
 });
 
 test('a partial detail refresh does not overwrite a confirmed public shadow row', { skip: !databaseUrl }, async t => {
