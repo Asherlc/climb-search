@@ -13,7 +13,7 @@ npm start
 
 Open http://127.0.0.1:3000. Try **Midnight Lightning** in **Yosemite** and narrow to **Big Columbia Boulder**. To find places, leave the climb name blank. Run `npm test` for offline tests with simulated provider responses.
 
-The lockfile pins the published npm release of `@dofek/climbing-catalogue` at 0.1.10.
+The lockfile pins the published npm release of `@dofek/climbing-catalogue` at 0.1.12.
 
 ## Shadow database
 
@@ -60,9 +60,9 @@ Connect the repository to a new [Render Web Service](https://render.com/docs/web
 ## Interpreting results
 
 - Region and local area filters match labels anywhere in the location path. Both must match when supplied. Missing location labels can hide results. 8a.nu supports climb search and area browsing.
-- The homepage's geographic names in `directory.json` are shortcuts only. Selecting one calls `ClimbingCatalogue.searchAreas(region)` and preserves the library's returned groups; opening a matching area calls `ClimbingCatalogue.getAreaRoutes` for its subareas and climbs. The names use `countries-list` 3.4.1 (MIT) as a one-time source, with the 50 United States states and useful place names retained from the earlier directory. The list does not define guide coverage.
+- The homepage's geographic names in `directory.json` are shortcuts only. A region-only search uses `ClimbingCatalogue.searchRegions(region)`: one match opens that region's contents via `getAreaRoutes` (subareas and climbs), several matches are offered for you to pick (best first), and unlocated name matches are not shown as inside the region. Because a partial local cache cannot tell a region from its namesakes, there is no local provisional preview for a region-only search. Combined with a local area or climb name, the region still narrows results by a label match anywhere in the location path (so "California" also matches "Baja California"). The names use `countries-list` 3.4.1 (MIT) as a one-time source, with the 50 United States states and useful place names retained from the earlier directory. The list does not define guide coverage.
 - A browse view also includes a single unambiguous same-name listing from another guide within 1 km of the selected pin. These nearby guides are labeled. The catalogue decides whether to group each child or climb. Conflicting records stay separate and each source retains its grade and link.
 - Native area links state their source and carry each matched guide's native ID. Mountain Project links carry the parent's subarea count when available, including zero. With PostgreSQL enabled, shared lookups use counts recorded from the provider. A conflicting count in a link can flag incomplete results for that request without changing the cached listing.
 - KAYA loads climbs and subareas in pages of 25. If a later page times out, the app can still show completed pages with a partial coverage warning.
-- Providers can restrict requests, change formats or return partial lists. Public requests have a 12-second overall deadline and individual browse requests time out after 5 seconds. Expand **Partial results** or **Guide status** beside the result count for details.
+- Providers can restrict requests, change formats or return partial lists. Public requests have a 12-second overall deadline and individual browse or region-only lookups time out after 5 seconds. Expand **Partial results** or **Guide status** beside the result count for details.
 - Even an exact name can refer to different climbs. Confidence comes from the catalogue. Verify grades, location and access at the linked source.

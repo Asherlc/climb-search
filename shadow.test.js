@@ -504,6 +504,48 @@ test('public detail rows reuse by provider, kind and ID; refresh replaces confir
   ]);
 });
 
+test('region search ignores a cached nested namesake and local preview is disabled', { skip: !databaseUrl }, async t => {
+  const { store } = await isolatedStore(t);
+  const mpState = { id: 105708959, title: 'California', is_leaf: false, sections: [], access_notes: [],
+    route_type_counts: { total: 0 }, child_areas_count: 1, breadcrumbs: '',
+    children: [{ type: 'Area', id: 105833388, title: 'Yosemite National Park', child_areas_count: 0 }] };
+  const fixture = simulatedGuides(async (url) => {
+    if (url.pathname.includes('/api/v2/areas/105708959')) return Response.json(mpState);
+    if (url.pathname.includes('/api/v2/areas/107334816')) return Response.json({
+      id: 107334816, title: 'California', is_leaf: true, sections: [], access_notes: [],
+      route_type_counts: { total: 0 }, child_areas_count: 0, breadcrumbs: 'International > United Kingdom > Wales',
+      children: [],
+    });
+    if (url.searchParams.get('q')) return Response.json({ total: { value: 2, relation: 'eq' }, hits: [
+      { _source: { id: 'areas.107334816', type: 'Area', title: 'California',
+        breadcrumbs: 'International > United Kingdom > Wales', url: 'https://www.mountainproject.com/area/107334816/california', location: [-4, 53] } },
+      { _source: { id: 'areas.105708959', type: 'Area', title: 'California',
+        breadcrumbs: '', url: 'https://www.mountainproject.com/area/105708959/california', location: [-120, 37] } },
+    ] });
+    return Response.json({ total: { value: 0, relation: 'eq' }, hits: [] });
+  }, () => Response.json({ data: [] }), () => Response.json({ data: { webSearchForLocation: [] } }));
+  const app = await serve(store, fixture.request);
+  t.after(() => app.close());
+
+  // Seed a cached Mountain Project row for the Wales namesake.
+  await store.saveSearch('mountain-project', 'area', [{
+    externalId: '107334816', scope: 'area', name: 'California', coordinates: null,
+    ancestors: ['International', 'United Kingdom', 'Wales'], childAreasCount: 0,
+  }]);
+
+  // Region-only local preview must be disabled (cannot distinguish namesakes safely).
+  const local = await app.response('/search?region=California&local=1');
+  assert.equal(local.status, 204);
+
+  // A live region search must still ask Mountain Project for the actual state and return its children.
+  const data = await app.get('/search?region=California');
+  assert.equal(data.name, 'California');
+  assert.ok(data.areas.some(a => a.name === 'Yosemite National Park'));
+  assert.ok(!data.areas.some(a => a.name === 'California'));
+  // The search endpoint was called (not blocked by the cached nested namesake).
+  assert.ok(fixture.calls.some(call => call.host === 'www.mountainproject.com' && call.path.includes('/api/v2/search')));
+});
+
 test('a partial detail refresh does not overwrite a confirmed public shadow row', { skip: !databaseUrl }, async t => {
   const { store } = await isolatedStore(t);
   let failPosts = false;

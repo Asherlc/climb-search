@@ -245,10 +245,17 @@ function render(data, browsing) {
       results.append(element('small', 'Includes nearby places with the same name within 1 km from ' + data.nearby.join(', ') + '.'));
     }
     form.elements.region.value = data.name;
+  } else if (data.name) {
+    results.append(element('h2', data.name), sourceLinks(data.sources, 'area', data.provisional));
   }
+  if (data.ambiguous) {
+    results.append(element('p', 'Several places match this name. Pick one.'));
+  }
+  const areaLabel = data.name ? 'Subareas' : 'Areas';
+  const showPath = !data.name;
   if (data.areas.length) {
-    results.append(resultHeading(browsing ? 'Subareas' : 'Areas', data.areas.length, data.issues),
-      ...data.areas.map(area => areaRow(area, !browsing, data.provisional)));
+    results.append(resultHeading(areaLabel, data.areas.length, data.issues),
+      ...data.areas.map(area => areaRow(area, showPath, data.provisional)));
   }
   if (data.climbs.length) {
     results.append(resultHeading('Climbs', data.climbs.length, data.areas.length ? [] : data.issues),
@@ -256,7 +263,7 @@ function render(data, browsing) {
   }
   if (!data.areas.length && !data.climbs.length) {
     results.append(resultHeading('Results', 0, data.issues),
-      element('p', browsing ? 'No direct subareas or climbs returned.' : 'No matches returned. Try a different name or clear a filter.'));
+      element('p', data.name ? 'No direct subareas or climbs returned.' : 'No matches returned. Try a different name or clear a filter.'));
   }
   if (data.otherAreas?.length) {
     results.append(element('h3', 'Other areas with this name'), ...data.otherAreas.map(area => areaRow(area, true, data.provisional)));

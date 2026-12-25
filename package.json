@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "@dofek/climbing-catalogue": "0.1.10",
+    "@dofek/climbing-catalogue": "0.1.12",
     "graphql": "17.1.0",
     "pg": "^8.23.1"
   },

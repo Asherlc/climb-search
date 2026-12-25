@@ -34,6 +34,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const mountainAreas = new Map();
   const labels = { 'mountain-project': 'Mountain Project', openbeta: 'OpenBeta', kaya: 'KAYA', 'eight-a': '8a.nu', 'thecrag-web': 'theCrag website', 'thecrag-api': 'theCrag API' };
   const contexts = new Map();
+  const regionOnly = !browsing && !name && !area && Boolean(region);
 
   const matches = (labels, term) => labels.some(label => normalizeCatalogueName(label).includes(normalizeCatalogueName(term)));
   const matchesClimb = labels => [region, area].every(term => !term || matches(labels, term));
@@ -42,10 +43,12 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
   const selectedId = provider => provider === sourceId ? id : params.get(provider);
 
   const adapters = guides.adapters({
-    signal, key, browsing, localOnly, signedIn,
+    signal, key, browsing: browsing || regionOnly, localOnly, signedIn,
     qualifies(provider, kind, item) {
       if (kind === 'climb') return item.setting !== 'indoor' && matchesClimb(item.locations.filter(l => l.scope === 'area' && l.name).map(l => l.name));
       if (browsing) return item.externalId === selectedId(provider);
+      // A cached nested namesake must not stop a guide being asked for the region itself.
+      if (regionOnly) return item.ancestors.length <= 1;
       return !area || !region || matches(item.ancestors, region);
     },
     refresh: params.get('refresh') === '1',
@@ -69,7 +72,8 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     }));
     if (!rows.length) return [];
     const labels = rows.flatMap(s => s.areas);
-    if (!browsing && !matchesClimb(labels)) return [];
+    // Region contents come from the resolved region's listing and may not repeat the region name.
+    if (!browsing && !regionOnly && !matchesClimb(labels)) return [];
     return [{ name: climb.name, kind: climb.kind, sources: rows }];
   }
 
@@ -148,6 +152,29 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     const page = await catalogue.searchClimbs(name);
     result.climbs = page.climbs.flatMap(climbRow);
     issues.push(...page.issues);
+  } else if (regionOnly) {
+    const found = await catalogue.searchRegions(region);
+    issues.push(...found.issues);
+    if (found.regions.length === 1) {
+      const [match] = found.regions;
+      const page = await catalogue.getAreaRoutes(match.region);
+      result.name = match.region.area.name;
+      result.sources = areaRow(match.region).sources;
+      result.areas = page.childAreas.map(areaRow);
+      result.climbs = page.climbs.flatMap(climbRow);
+      issues.push(...page.issues);
+    } else if (found.regions.length > 1) {
+      result.ambiguous = true;
+      result.areas = found.regions.map(entry => {
+        const row = areaRow(entry.region);
+        const usState = entry.region.sources.some(s => s.area.regionKind === 'us-state');
+        const longest = entry.region.sources
+          .map(s => s.area.ancestors)
+          .reduce((a, b) => b.length > a.length ? b : a, []);
+        row.ancestors = usState ? ['United States'] : longest;
+        return row;
+      });
+    }
   } else {
     const page = await catalogue.searchAreas(area || region);
     result.areas = page.areas.filter(item => !area || !region ||
@@ -173,10 +200,12 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     ...issue, sourceLabel: labels[issue.adapterId] ?? 'theCrag website',
   } : { ...issue, sourceLabel: issue.sourceLabel ?? labels[issue.providerId] });
   if (!key) result.issues.push({ providerId: 'thecrag', adapterId: 'thecrag-api', sourceLabel: 'theCrag API', status: 'key-required' });
-  const term = normalizeCatalogueName(name || area || region || '');
-  const rank = item => normalizeCatalogueName(item.name || '') === term ? 1 : 0;
-  for (const list of [result.areas, result.climbs]) {
-    list.sort((a, b) => rank(b) - rank(a) || (a.name || '').localeCompare(b.name || ''));
+  if (!result.ambiguous) {
+    const term = normalizeCatalogueName(name || area || region || '');
+    const rank = item => normalizeCatalogueName(item.name || '') === term ? 1 : 0;
+    for (const list of [result.areas, result.climbs]) {
+      list.sort((a, b) => rank(b) - rank(a) || (a.name || '').localeCompare(b.name || ''));
+    }
   }
   return result;
 }
@@ -288,6 +317,10 @@ export function createApp(request = fetch, options = {}) {
     }
     const localOnly = params.get('local') === '1';
     if (localOnly && !store) return res.writeHead(204).end();
+    // A partial local cache cannot tell a region from its namesakes, so a provisional preview could be wrong.
+    const browsing = path === '/browse';
+    const regionOnly = path === '/search' && !name && !area && Boolean(region);
+    if (localOnly && regionOnly) return res.writeHead(204).end();
     const controller = new AbortController();
     res.on('close', () => controller.abort());
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
@@ -295,7 +328,7 @@ export function createApp(request = fetch, options = {}) {
       const options = { signal, key, signedIn: session?.signedIn, localOnly };
       const results = target
         ? await readDetail(guides, target, { ...options, refresh: params.get('refresh') === '1' })
-        : await lookup(params, guides, { ...options, browsing: path === '/browse', childAreasCount });
+        : await lookup(params, guides, { ...options, browsing, childAreasCount });
       if (!results) return res.writeHead(204).end();
       if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(results));
     } catch {

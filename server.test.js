@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createApp } from './server.js';
 import { validAreaId } from './shadow-guides.js';
+
+const californiaCapture = JSON.parse(readFileSync(new URL('fixtures/california-region-capture.json', import.meta.url)));
 
 async function start(t, request) {
   const server = createApp(request).listen(0, '127.0.0.1');
@@ -158,8 +161,10 @@ test('a directory name finds another guide’s area when Mountain Project fails,
   assert.ok(directory['United States'].includes('Georgia'));
   const found = await (await get('/search?region=Georgia')).json();
   assert.ok(found.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'failed'));
-  const [source] = found.areas.find(match => match.name === 'Georgia').sources;
+  assert.equal(found.name, 'Georgia');
+  const [source] = found.sources;
   assert.equal(source.providerId, 'openbeta');
+  assert.equal(found.areas[0].name, 'Example Wall');
   const browse = await (await get('/browse?' + new URLSearchParams({ id: source.externalId, source: source.providerId, label: 'Georgia' }))).json();
   assert.equal(browse.name, 'Georgia');
   assert.equal(browse.areas[0].name, 'Example Wall');
@@ -529,6 +534,190 @@ test('one climb groups the linked OpenBeta and Mountain Project records and keep
   const data = await (await get('/search?name=Midnight+Lightning&region=California')).json();
   assert.equal(data.climbs.length, 1);
   assert.deepEqual(data.climbs[0].sources.map(s => s.grade).sort(), ['V8', 'V8+']);
+});
+
+test('region search resolves a US state by contents and keeps wrong-place names out', async t => {
+  const capture = californiaCapture;
+  const mpHits = capture.areas.flatMap(a => a.sources
+    .filter(s => s.providerId === 'mountain-project')
+    .map(s => ({ _source: { id: 'areas.' + s.externalId, type: 'Area', title: a.name,
+      breadcrumbs: a.ancestors.join(' > '),
+      url: s.url.includes('/area/' + s.externalId + '/') ? s.url : `https://www.mountainproject.com/area/${s.externalId}/area`,
+      location: [-120, 37] } })));
+  const obAreas = capture.areas.flatMap(a => a.sources
+    .filter(s => s.providerId === 'openbeta')
+    .map(s => ({ uuid: s.externalId, area_name: a.name,
+      metadata: { lat: null, lng: null, mp_id: null, leaf: false },
+      pathTokens: [...a.ancestors, a.name], ancestors: [], totalClimbs: 0 })));
+  const kayaLocs = [];
+  for (const a of capture.areas) {
+    for (const s of a.sources.filter(s => s.providerId === 'kaya')) {
+      let parent = null;
+      a.ancestors.forEach((p, i) => { parent = { id: String(9000 + i), name: p, slug: 'p' + i, ...(parent ? { parent_location: parent } : {}) }; });
+      kayaLocs.push({ id: s.externalId, name: a.name, slug: 's' + s.externalId,
+        location_type: { id: '2', name: 'Destination' }, latitude: null, longitude: null,
+        ...(parent ? { parent_location: parent } : {}) });
+    }
+  }
+  const wrongNames = [...new Set(capture.areas
+    .filter(a => !a.sources.some(s =>
+      (s.providerId === 'mountain-project' && s.externalId === '105708959') ||
+      (s.providerId === 'openbeta' && s.externalId === '1e18b6dd-d8b1-5c36-b555-175190184622') ||
+      (s.providerId === 'eight-a' && s.externalId === 'area:2804:united-states:california')))
+    .map(a => a.name))];
+
+  // Guide's own label differs from the query; its climbs must still be kept for a region-only search.
+  const mpState = { id: 105708959, title: 'Californie', is_leaf: false, sections: [], access_notes: [],
+    route_type_counts: { total: 2 }, child_areas_count: 2, breadcrumbs: '',
+    children: [
+      { type: 'Area', id: 105833388, title: 'Yosemite National Park', child_areas_count: 1 },
+      { type: 'Area', id: 105720495, title: 'Joshua Tree National Park', child_areas_count: 1 },
+      { type: 'Route', id: 555001, title: 'State Line Route', difficulty: '5.9', route_types: ['Sport'] },
+    ] };
+  const obState = { uuid: '1e18b6dd-d8b1-5c36-b555-175190184622', area_name: 'California',
+    metadata: { lat: null, lng: null, mp_id: null, leaf: true }, pathTokens: ['USA', 'California'], ancestors: [],
+    totalClimbs: 1, children: [], climbs: [{ uuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Valley Route', type: { trad: true },
+      grades: { yds: '5.10a' }, metadata: { lat: null, lng: null, mp_id: null },
+      parent: { uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', area_name: 'Yosemite National Park', metadata: { lat: null, lng: null, mp_id: null } },
+      pathTokens: ['USA', 'Yosemite National Park'] }] };
+
+  const get = await start(t, async (url, init) => {
+    const page = new URL(url);
+    if (page.hostname === 'www.mountainproject.com') {
+      if (page.pathname.includes('/api/v2/areas/105708959')) return Response.json(mpState);
+      if (page.searchParams.get('q')) return Response.json({ total: { value: mpHits.length, relation: 'eq' }, hits: mpHits });
+      return Response.json({ total: { value: 0, relation: 'eq' }, hits: [] });
+    }
+    if (page.hostname === 'api.openbeta.io') {
+      const body = JSON.parse(init.body);
+      const q = body.query || '';
+      const vars = body.variables || {};
+      if (q.includes('areas(filter')) return Response.json({ data: { areas: obAreas } });
+      if (q.includes('area(uuid')) {
+        const id = vars.uuid;
+        if (id === '1e18b6dd-d8b1-5c36-b555-175190184622') return Response.json({ data: { area: obState } });
+        return Response.json({ data: { area: null } });
+      }
+      return Response.json({ data: { areas: [], area: null } });
+    }
+    if (page.hostname === 'kaya-beta.kayaclimb.com') {
+      const body = JSON.parse(init.body);
+      const vars = body.variables || {};
+      if (vars.name !== undefined) return Response.json({ data: { webSearchForLocation: kayaLocs } });
+      return Response.json({ data: { webLocationsForLocation: [], webClimbsForLocation: [] } });
+    }
+    if (page.hostname === 'vlcapi.vertical-life.info') {
+      if (page.pathname.includes('/web-search')) {
+        return Response.json({ items: [{ type: 0, areaId: 2804, areaName: 'California', areaSlug: 'california',
+          countrySlug: 'united-states', countryName: 'United States of America' }], totalAreas: 1, totalCrags: 0 });
+      }
+      if (page.pathname.includes('/collection/v1/web/areas/')) return Response.json({ area: {
+        unifiedId: 2804, areaSlug: 'california', areaName: 'California', countrySlug: 'united-states',
+        totalRoutes: 0, totalBoulders: 0, totalAscents: 0, averageRating: 0, galleryImagesAmount: 0, image: null,
+      } });
+      return Response.json({ items: [], routes: [], areas: [] });
+    }
+    if (page.hostname === 'www.thecrag.com') return Response.json({ data: [] });
+    if (page.hostname === 'typesense-01.openbeta.io') return Response.json({ found: 0, page: 1, search_cutoff: false, hits: [] });
+    return fixture(url, init);
+  });
+
+  const data = await (await get('/search?region=California')).json();
+  assert.equal(data.name, 'California');
+  assert.equal(data.ambiguous, undefined);
+  assert.ok(!data.issues.some(i => i.providerId === 'openbeta' && i.status === 'failed'), 'openbeta should not fail silently');
+  const names = data.areas.map(a => a.name);
+  assert.ok(names.includes('Yosemite National Park'));
+  assert.ok(names.includes('Joshua Tree National Park'));
+  for (const wrong of wrongNames) {
+    assert.ok(!names.includes(wrong), 'wrong-place name leaked into areas: ' + wrong);
+  }
+  assert.equal(data.areas.filter(a => a.name === 'California').length, 0);
+  // climb from region contents kept even if its location labels don't contain "California"
+  assert.ok(data.climbs.some(c => c.name === 'Valley Route'));
+  assert.ok(data.climbs.some(c => c.name === 'State Line Route'));
+});
+
+test('ambiguous region search returns distinguishing ancestors', async t => {
+  const get = await start(t, async (url, init) => {
+    const page = new URL(url);
+    if (page.hostname === 'www.mountainproject.com') {
+      return Response.json({ total: { value: 1, relation: 'eq' }, hits: [{ _source: {
+        id: 'areas.105868508', type: 'Area', title: 'Georgia',
+        breadcrumbs: 'International > Asia',
+        url: 'https://www.mountainproject.com/area/105868508/georgia', location: [43.3, 42.0],
+      } }] });
+    }
+    if (page.hostname === 'api.openbeta.io') {
+      const georgiaUS = { uuid: '11111111-1111-4111-8111-111111111111', area_name: 'Georgia',
+        metadata: { lat: null, lng: null, mp_id: null, leaf: false },
+        pathTokens: ['USA', 'Georgia'], ancestors: [], totalClimbs: 0 };
+      return Response.json({ data: { areas: [georgiaUS] } });
+    }
+    if (page.hostname === 'kaya-beta.kayaclimb.com') return Response.json({ data: { webSearchForLocation: [] } });
+    if (page.hostname === 'vlcapi.vertical-life.info') return Response.json({ items: [] });
+    if (page.hostname === 'www.thecrag.com') return Response.json({ data: [] });
+    if (page.hostname === 'typesense-01.openbeta.io') return Response.json({ found: 0, page: 1, search_cutoff: false, hits: [] });
+    return fixture(url, init);
+  });
+  const data = await (await get('/search?region=Georgia')).json();
+  assert.equal(data.ambiguous, true);
+  assert.equal(data.areas.length, 2);
+  const us = data.areas.find(a => (a.ancestors || []).includes('United States'));
+  const country = data.areas.find(a => a !== us);
+  assert.ok(us, 'US Georgia row missing');
+  assert.ok(country, 'country Georgia row missing');
+  assert.deepEqual(us.ancestors, ['United States']);
+  assert.deepEqual(country.ancestors, ['International', 'Asia']);
+});
+
+test('ambiguous region search keeps library candidate order', async t => {
+  const get = await start(t, async (url) => {
+    const page = new URL(url);
+    if (page.hostname === 'www.mountainproject.com') {
+      return Response.json({ total: { value: 0, relation: 'eq' }, hits: [] });
+    }
+    if (page.hostname === 'api.openbeta.io') {
+      // Pine and Zed Pine have no known location, so the deeper located Pine Wall ranks first (library order).
+      // The old exact-name-first sort would return Pine, Pine Wall, Zed Pine instead.
+      return Response.json({ data: { areas: [
+        { uuid: '11111111-1111-4111-8111-111111111111', area_name: 'Pine',
+          metadata: { lat: null, lng: null, mp_id: null, leaf: false }, pathTokens: ['Pine'], ancestors: [], totalClimbs: 0 },
+        { uuid: '22222222-2222-4222-8222-222222222222', area_name: 'Zed Pine',
+          metadata: { lat: null, lng: null, mp_id: null, leaf: false }, pathTokens: ['Zed Pine'], ancestors: [], totalClimbs: 0 },
+        { uuid: '33333333-3333-4333-8333-333333333333', area_name: 'Pine Wall',
+          metadata: { lat: null, lng: null, mp_id: null, leaf: false }, pathTokens: ['Zed Pine', 'Pine Wall'], ancestors: [], totalClimbs: 0 },
+      ] } });
+    }
+    if (page.hostname === 'kaya-beta.kayaclimb.com') return Response.json({ data: { webSearchForLocation: [] } });
+    if (page.hostname === 'vlcapi.vertical-life.info') return Response.json({ items: [] });
+    if (page.hostname === 'www.thecrag.com') return Response.json({ data: [] });
+    if (page.hostname === 'typesense-01.openbeta.io') return Response.json({ found: 0, page: 1, search_cutoff: false, hits: [] });
+    return fixture(url);
+  });
+  const data = await (await get('/search?region=Pine')).json();
+  assert.equal(data.ambiguous, true);
+  assert.deepEqual(data.areas.map(a => a.name), ['Pine Wall', 'Pine', 'Zed Pine']);
+});
+
+test('region search reports a failed guide but returns other guides results', async t => {
+  const wall = { uuid: 'b9ce9264-89d1-4f9e-8a1b-0c1d2e3f4a5b', area_name: 'Example Wall', metadata: { leaf: true }, totalClimbs: 0 };
+  const georgia = { uuid: area.uuid, area_name: 'Georgia', metadata: { leaf: false }, pathTokens: ['USA', 'Georgia'],
+    ancestors: [], totalClimbs: 0, children: [wall], climbs: [] };
+  const get = await start(t, (url, init) => {
+    const host = new URL(url).hostname;
+    if (host === 'www.mountainproject.com') return new Response(null, { status: 503 });
+    if (host === 'api.openbeta.io') return Response.json({ data: { areas: [georgia], area: georgia } });
+    if (host === 'kaya-beta.kayaclimb.com') return Response.json({ data: { webSearchForLocation: [] } });
+    if (host === 'vlcapi.vertical-life.info') return Response.json({ items: [] });
+    if (host === 'www.thecrag.com') return Response.json({ data: [] });
+    if (host === 'typesense-01.openbeta.io') return Response.json({ found: 0, page: 1, search_cutoff: false, hits: [] });
+    return fixture(url, init);
+  });
+  const found = await (await get('/search?region=Georgia')).json();
+  assert.equal(found.name, 'Georgia');
+  assert.equal(found.areas[0].name, 'Example Wall');
+  assert.ok(found.issues.some(issue => issue.providerId === 'mountain-project' && issue.status === 'failed'));
 });
 
 test('browse includes nearby namesakes, leaves distant ones separate and preserves catalogue groups', async t => {

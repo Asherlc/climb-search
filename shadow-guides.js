@@ -182,6 +182,7 @@ export class ShadowGuides {
     return result;
   }
 
+  // `browsing` enables the 5 s per-call timeout so region/browse listings fit within the 12 s request deadline.
   adapters({ key, localOnly, browsing, qualifies, refresh, signal, observe, report, signedIn }) {
     const store = this.store;
     return ['mountain-project', 'openbeta', 'kaya', 'eight-a', 'thecrag-web', ...(key ? ['thecrag-api'] : [])].flatMap(adapterId => {
