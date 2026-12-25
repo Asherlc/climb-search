@@ -53,6 +53,7 @@ async function lookup(params, guides, { signal, key, browsing, localOnly, signed
     report: status => providerStatuses.push(status),
     observe(provider, operation, found, metadata, status) {
       if (status === 'stale') issues.push({ providerId: provider, status: 'stale' });
+      if (operation === 'getAreaRoutes' && metadata?.truncated) issues.push({ providerId: provider, status: 'truncated' });
       const area = found?.searchArea;
       if (area?.context) contexts.set(provider + ':' + area.externalId, area.context);
       if (provider === 'mountain-project' && operation === 'getAreaRoutes' && found?.searchArea.name) {
