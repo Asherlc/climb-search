@@ -11,6 +11,7 @@ const assets = new Map([
   ['/', 'text/html', 'index.html'],
   ['/style.css', 'text/css', 'style.css'],
   ['/search.js', 'text/javascript', 'search.js'],
+  ['/paths.js', 'text/javascript', 'paths.js'],
   ['/valley.svg', 'image/svg+xml', 'valley.svg'],
   ['/directory.json', 'application/json', 'directory.json'],
 ].map(([path, type, file]) => [path, { type, content: readFileSync(new URL(file, import.meta.url)) }]));
@@ -252,7 +253,11 @@ export function createApp(request = fetch, options = {}) {
     if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
     const asset = assets.get(path);
     if (asset) return res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' }).end(asset.content);
-    if (path !== '/search' && path !== '/browse' && path !== '/detail') return res.writeHead(404).end();
+    if (path !== '/search' && path !== '/browse' && path !== '/detail') {
+      if (path.includes('.')) return res.writeHead(404).end();
+      const page = assets.get('/');
+      return res.writeHead(200, { 'Content-Type': page.type + '; charset=utf-8' }).end(page.content);
+    }
 
     res.setHeader('Cache-Control', 'no-store');
     const session = sessions.get(token);
