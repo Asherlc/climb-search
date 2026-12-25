@@ -31,7 +31,8 @@ function link(label, href) {
 }
 
 // Path pages keep each segment's guide IDs in history.state.trail, one entry
-// per segment: { name, seg, section? , params? , climb? }.
+// per segment: { name, seg, section?, params?, climb? }. Directory nodes
+// (continents, and the United States) carry the directory section they show.
 const trailLinks = new WeakMap();
 let directoryData, directoryList;
 
@@ -43,6 +44,13 @@ function trailLink(label, path, trail) {
 
 function pathFor(trail) {
   return '/' + trail.map(entry => encodeURIComponent(entry.seg)).join('/');
+}
+
+// Paths start with the continent. The directory's United States section
+// lists states, so it sits under North America like a country.
+function sectionTrail(section) {
+  const node = name => ({ name, seg: sectionSlug(name), section: name });
+  return section === 'United States' ? [node('North America'), node(section)] : [node(section)];
 }
 
 function mentionsSection(ancestors, section) {
@@ -217,7 +225,7 @@ function searchAreaLink(item) {
   const places = directoryList.filter(entry => entry.name === names[start]);
   const place = places.find(entry => mentionsSection(names.slice(0, start), entry.section)) || places[0];
   const trail = [
-    { name: place.section, seg: place.sectionSeg, section: true },
+    ...place.prefix,
     { name: place.name, seg: place.slug },
     ...names.slice(start + 1).map(name => ({ name, seg: slug(name) })),
   ];
@@ -360,13 +368,13 @@ function renderClimb(trail) {
   form.elements.region.value = trail.at(-2).name;
 }
 
-// Place names are unique within a section; sections are the first segment.
+// Place names are unique within a section.
 async function loadDirectory(options) {
   if (!directoryList) {
     directoryData = await fetch('/directory.json', options).then(response => response.json());
     directoryList = Object.entries(directoryData).flatMap(([section, places]) => {
       const slugs = assignSlugs(places);
-      return places.map((name, i) => ({ section, sectionSeg: sectionSlug(section), name, slug: slugs[i] }));
+      return places.map((name, i) => ({ section, prefix: sectionTrail(section), name, slug: slugs[i] }));
     });
   }
   return directoryList;
@@ -381,7 +389,7 @@ async function showDirectory(options) {
     const section = element('section');
     const grid = element('div', '', 'places');
     grid.append(...entries.filter(entry => entry.section === region).map(entry => {
-      const trail = [{ name: region, seg: entry.sectionSeg, section: true }, { name: entry.name, seg: entry.slug }];
+      const trail = [...entry.prefix, { name: entry.name, seg: entry.slug }];
       return trailLink(entry.name, pathFor(trail), trail);
     }));
     section.append(element('h3', region), grid);
@@ -450,19 +458,29 @@ async function resolveTrail(segments, saved, options) {
       break;
     }
   }
-  if (!trail.length && saved[0]?.section && saved[0].seg === segments[0]) trail = [saved[0]];
+  while (!trail.length || trail.at(-1).section) {
+    const next = saved[trail.length];
+    if (!next?.section || next.seg !== segments[trail.length]) break;
+    trail.push(next);
+  }
   for (let i = trail.length; i < segments.length; i++) {
     const segment = segments[i];
     results.textContent = `Finding ${segment}…`;
-    if (i === 0) {
+    if (trail.every(entry => entry.section)) {
+      // Still in the directory: a nested section or a place in this one.
       const entries = await loadDirectory(options);
-      const section = entries.find(entry => entry.sectionSeg === segment)?.section;
-      if (!section) return notFound(`Couldn't find "${segment}" in the directory.`, '/#directory', 'All regions');
-      trail.push({ name: section, seg: segment, section: true });
-    } else if (i === 1) {
-      await loadDirectory(options);
-      const place = directoryList.find(entry => entry.section === trail[0].name && entry.slug === segment);
-      if (!place) return notFound(`Couldn't find "${segment}" in ${trail[0].name}.`, pathFor(trail), 'Back to ' + trail[0].name);
+      const under = prefix => trail.every((entry, j) => prefix[j]?.seg === entry.seg);
+      const section = entries.map(entry => entry.prefix)
+        .find(prefix => prefix.length > i && under(prefix) && prefix[i].seg === segment)?.[i];
+      if (section) {
+        trail.push(section);
+        continue;
+      }
+      const place = entries.find(entry => entry.prefix.length === i && under(entry.prefix) && entry.slug === segment);
+      if (!place) {
+        return trail.length ? notFound(`Couldn't find "${segment}" in ${trail.at(-1).name}.`, pathFor(trail), 'Back to ' + trail.at(-1).name)
+          : notFound(`Couldn't find "${segment}" in the directory.`, '/#directory', 'All regions');
+      }
       const found = await placeEntry(place, options);
       if (!found) return notFound(`No area named "${place.name}" was found.`, '/?' + new URLSearchParams({ region: place.name }), 'Search for ' + place.name);
       trail.push(found);
@@ -521,10 +539,14 @@ async function fetchResults(endpoint, params, options, controller, trail) {
   }
 }
 
-function filterDirectory(value) {
-  const filter = document.querySelector('#filter');
-  filter.value = value;
-  filter.dispatchEvent(new Event('input'));
+// Show only these directory sections, or all of them.
+function showSections(names) {
+  document.querySelector('#filter').value = '';
+  for (const group of directory.querySelectorAll('section')) {
+    group.hidden = Boolean(names) && !names.includes(group.querySelector('h3').textContent);
+    for (const a of group.querySelectorAll('a')) a.hidden = false;
+  }
+  document.querySelector('#empty').hidden = true;
 }
 
 let pending;
@@ -552,7 +574,7 @@ async function loadPage() {
   if (home) {
     try {
       await showDirectory(options);
-      if (directory.dataset.section) filterDirectory('');
+      if (directory.dataset.section) showSections();
       delete directory.dataset.section;
     } catch {
       if (!controller.signal.aborted) results.textContent = 'Directory unavailable. Try searching by region above.';
@@ -599,7 +621,8 @@ async function loadPage() {
     document.body.classList.remove('searching');
     try { await showDirectory(options); } catch { return; }
     directory.dataset.section = last.name;
-    filterDirectory(last.name);
+    showSections(Object.keys(directoryData).filter(section =>
+      trail.every((entry, j) => sectionTrail(section)[j]?.seg === entry.seg)));
   } else if (last.climb) renderClimb(trail);
   else await fetchResults('/browse?', new URLSearchParams(last.params), options, controller, trail);
 }
